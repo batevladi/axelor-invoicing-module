@@ -16,12 +16,30 @@ import requests
 from weasyprint import HTML
 
 # --- Configuration ---
-AXELOR_URL = os.environ.get("AXELOR_URL", "http://localhost:8080")
-AXELOR_USER = os.environ.get("AXELOR_USER", "admin")
-AXELOR_PASS = os.environ.get("AXELOR_PASS", "admin")
-OUTPUT_DIR = os.environ.get("INVOICE_OUTPUT_DIR", "/tmp/invoices")
-RULES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "invoice_rules.json")
-STAMP_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "stamp_signature.png")
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+RULES_FILE = os.path.join(SCRIPT_DIR, "invoice_rules.json")
+STAMP_FILE = os.path.join(SCRIPT_DIR, "assets", "stamp_signature.png")
+
+
+def load_env_file(server):
+    """Load environment from .env file based on server target."""
+    env_file = os.path.join(SCRIPT_DIR, f".env.{server}")
+    if os.path.exists(env_file):
+        with open(env_file) as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    key, val = line.split("=", 1)
+                    os.environ.setdefault(key.strip(), val.strip())
+
+
+def get_config():
+    return {
+        "url": os.environ.get("AXELOR_URL", "http://localhost:8080"),
+        "user": os.environ.get("AXELOR_USER", "admin"),
+        "password": os.environ.get("AXELOR_PASS", "admin"),
+        "output_dir": os.environ.get("INVOICE_OUTPUT_DIR", "/tmp/invoices"),
+    }
 
 
 def load_rules():
@@ -102,7 +120,7 @@ def fetch_invoice_data(client, invoice_id):
             "company", "company.name",
             "companyBankDetails",
             "currency", "currency.symbol", "currency.code",
-            "invoiceLineList",
+            "invoiceLineList", "invoiceLineTaxList",
             "paymentCondition", "paymentCondition.name",
             "paymentMode", "paymentMode.name",
             "note", "specificNotes", "headOfficeAddress",
@@ -112,7 +130,7 @@ def fetch_invoice_data(client, invoice_id):
     )
 
     # Fetch partner details
-    partner_id = inv.get("partner", {}).get("id")
+    partner_id = (inv.get("partner") or {}).get("id")
     partner = {}
     if partner_id:
         partner = client.fetch(
@@ -126,23 +144,40 @@ def fetch_invoice_data(client, invoice_id):
             ],
         )
         # Fetch main address
-        addr_id = partner.get("mainAddress", {}).get("id") if partner.get("mainAddress") else None
+        addr_id = (partner.get("mainAddress") or {}).get("id")
         if addr_id:
             addr = client.fetch("com.axelor.apps.base.db.Address", addr_id, ["fullName", "city"])
             partner["_address"] = addr
 
     # Fetch contact partner (МОЛ)
-    contact_id = inv.get("contactPartner", {}).get("id")
+    # Fetch customer contact (МОЛ) — from invoice's contactPartner,
+    # or fall back to the customer partner's main contact
+    contact_ref = inv.get("contactPartner") or {}
+    contact_id = contact_ref.get("id")
     contact = {}
     if contact_id:
         contact = client.fetch(
             "com.axelor.apps.base.db.Partner",
             contact_id,
-            ["fullName", "simpleFullName"],
+            ["name", "firstName", "fullName", "simpleFullName", "isMainContact"],
         )
+    if not contact and partner_id:
+        # Look up main contact from customer partner's contact list
+        cust_partner = client.fetch(
+            "com.axelor.apps.base.db.Partner", partner_id,
+            ["contactPartnerSet"],
+        )
+        for c_ref in (cust_partner.get("contactPartnerSet") or []):
+            c = client.fetch(
+                "com.axelor.apps.base.db.Partner", c_ref["id"],
+                ["name", "firstName", "fullName", "simpleFullName", "isMainContact"],
+            )
+            if c.get("isMainContact"):
+                contact = c
+                break
 
     # Fetch company details
-    company_id = inv.get("company", {}).get("id")
+    company_id = (inv.get("company") or {}).get("id")
     company = {}
     if company_id:
         company = client.fetch(
@@ -154,7 +189,7 @@ def fetch_invoice_data(client, invoice_id):
             ],
         )
         # Fetch company partner for tax/registration info
-        cp_id = company.get("partner", {}).get("id")
+        cp_id = (company.get("partner") or {}).get("id")
         if cp_id:
             company["_partner"] = client.fetch(
                 "com.axelor.apps.base.db.Partner",
@@ -162,16 +197,36 @@ def fetch_invoice_data(client, invoice_id):
                 [
                     "fullName", "name", "taxNbr", "registrationCode",
                     "fixedPhone", "mainAddress", "headOfficeAddress",
+                    "contactPartnerSet",
                 ],
             )
-            ca_id = company["_partner"].get("mainAddress", {}).get("id")
+            ca_id = (company["_partner"].get("mainAddress") or {}).get("id")
             if ca_id:
                 company["_address"] = client.fetch(
                     "com.axelor.apps.base.db.Address", ca_id, ["fullName", "city"]
                 )
+            # Find the main/key contact of the company partner
+            company["_key_contact"] = None
+            for cref in (company["_partner"].get("contactPartnerSet") or []):
+                cp_contact = client.fetch(
+                    "com.axelor.apps.base.db.Partner",
+                    cref["id"],
+                    ["name", "firstName", "simpleFullName", "fullName",
+                     "isMainContact", "isKeyAccount"],
+                )
+                if cp_contact.get("isMainContact"):
+                    # Format as "FirstName LastName"
+                    first = cp_contact.get("firstName") or ""
+                    last = cp_contact.get("name") or ""
+                    company["_key_contact"] = f"{first} {last}".strip() or cp_contact.get("simpleFullName", "")
+                    break
 
-    # Fetch bank details
-    bank_id = inv.get("companyBankDetails", {}).get("id")
+    # Fetch bank details — from invoice first, fallback to company's first bank account
+    bank_id = (inv.get("companyBankDetails") or {}).get("id")
+    if not bank_id and company:
+        bank_list = company.get("bankDetailsList") or []
+        if bank_list:
+            bank_id = bank_list[0].get("id")
     bank = {}
     if bank_id:
         bank = client.fetch(
@@ -179,13 +234,13 @@ def fetch_invoice_data(client, invoice_id):
             bank_id,
             ["iban", "bankCode", "bank", "bank.fullName", "bank.code", "ownerName"],
         )
-        b_id = bank.get("bank", {}).get("id")
+        b_id = (bank.get("bank") or {}).get("id")
         if b_id:
             bank["_bank"] = client.fetch(
                 "com.axelor.apps.base.db.Bank", b_id, ["fullName", "code", "bankName"]
             )
 
-    # Fetch invoice lines
+    # Fetch invoice lines (including tax details)
     lines = []
     for line_ref in inv.get("invoiceLineList", []):
         line = client.fetch(
@@ -194,11 +249,58 @@ def fetch_invoice_data(client, invoice_id):
             [
                 "sequence", "productName", "name", "description",
                 "qty", "price", "exTaxTotal", "inTaxTotal",
-                "taxRate", "unit", "unit.name",
+                "taxRate", "taxCode", "taxLineSet",
+                "unit", "unit.name", "product",
             ],
         )
+        # Resolve tax codes from taxLineSet
+        tax_codes = []
+        for tl_ref in (line.get("taxLineSet") or []):
+            tl = client.fetch("com.axelor.apps.account.db.TaxLine", tl_ref["id"],
+                              ["tax", "tax.code", "tax.name", "value"])
+            tax_ref = tl.get("tax") or {}
+            tax_code = tax_ref.get("code") or ""
+            if tax_code:
+                tax_codes.append(tax_code)
+        line["_taxCodes"] = tax_codes
+
+        # Resolve product type (service vs storable/non-storable)
+        prod_id = (line.get("product") or {}).get("id")
+        line["_productType"] = "service"  # default
+        if prod_id:
+            prod = client.fetch("com.axelor.apps.base.db.Product", prod_id,
+                                ["productTypeSelect"])
+            line["_productType"] = prod.get("productTypeSelect", "service")
+
         lines.append(line)
     lines.sort(key=lambda x: x.get("sequence", 0))
+
+    # Fetch tax breakdown (one entry per distinct tax rate)
+    tax_breakdown = []
+    for tl_ref in (inv.get("invoiceLineTaxList") or []):
+        tl = client.fetch(
+            "com.axelor.apps.account.db.InvoiceLineTax",
+            tl_ref["id"],
+            ["taxLine", "exTaxBase", "taxTotal", "inTaxTotal"],
+        )
+        # Resolve tax line for code and rate
+        tl_line_id = (tl.get("taxLine") or {}).get("id")
+        tax_code = ""
+        tax_rate = Decimal("0")
+        if tl_line_id:
+            tl_line = client.fetch(
+                "com.axelor.apps.account.db.TaxLine", tl_line_id,
+                ["tax", "tax.code", "tax.name", "value"],
+            )
+            tax_code = (tl_line.get("tax") or {}).get("code", "")
+            tax_rate = Decimal(str(tl_line.get("value", 0)))
+        tax_breakdown.append({
+            "tax_code": tax_code,
+            "rate": tax_rate,
+            "base": Decimal(str(tl.get("exTaxBase", 0))),
+            "tax_amount": Decimal(str(tl.get("taxTotal", 0))),
+            "total": Decimal(str(tl.get("inTaxTotal", 0))),
+        })
 
     return {
         "invoice": inv,
@@ -207,6 +309,7 @@ def fetch_invoice_data(client, invoice_id):
         "company": company,
         "bank": bank,
         "lines": lines,
+        "tax_breakdown": tax_breakdown,
     }
 
 
@@ -288,6 +391,7 @@ def render_invoice_html(data, rules=None):
     company = data["company"]
     bank = data["bank"]
     lines = data["lines"]
+    tax_breakdown = data.get("tax_breakdown", [])
 
     company_partner = company.get("_partner", {})
     company_addr = company.get("_address", {})
@@ -300,7 +404,7 @@ def render_invoice_html(data, rules=None):
     origin_date = inv.get("originDate", invoice_date)
 
     # Detect tax zone from customer VAT
-    cust_vat_raw = inv.get("partnerTaxNbr", partner.get("taxNbr", ""))
+    cust_vat_raw = inv.get("partnerTaxNbr") or partner.get("taxNbr") or ""
     if rules is None:
         rules = load_rules()
     zone = detect_tax_zone(cust_vat_raw, rules)
@@ -308,20 +412,26 @@ def render_invoice_html(data, rules=None):
     currency_symbol = "€" if show_symbol else ""
 
     # Customer info
-    cust_name = partner.get("fullName", partner.get("name", ""))
-    cust_vat = inv.get("partnerTaxNbr", partner.get("taxNbr", ""))
-    cust_reg = partner.get("registrationCode", "")
+    cust_name = partner.get("name") or partner.get("simpleFullName") or partner.get("fullName", "")
+    cust_vat = inv.get("partnerTaxNbr") or partner.get("taxNbr") or ""
+    cust_reg = partner.get("registrationCode") or ""
     cust_city = partner_addr.get("city", {}).get("fullName", "") if isinstance(partner_addr.get("city"), dict) else partner_addr.get("city", "")
     cust_address = inv.get("addressStr", partner_addr.get("fullName", ""))
-    cust_contact = contact.get("fullName", contact.get("simpleFullName", ""))
+    # Format customer contact as "FirstName LastName"
+    if contact:
+        first = contact.get("firstName") or ""
+        last = contact.get("name") or ""
+        cust_contact = f"{first} {last}".strip() or contact.get("simpleFullName") or contact.get("fullName", "")
+    else:
+        cust_contact = ""
 
     # Supplier info
     sup_name = company.get("name", "")
-    sup_vat = company_partner.get("taxNbr", "")
-    sup_reg = company_partner.get("registrationCode", "")
+    sup_vat = company_partner.get("taxNbr") or ""
+    sup_reg = company_partner.get("registrationCode") or ""
     sup_city = company_addr.get("city", {}).get("fullName", "") if isinstance(company_addr.get("city"), dict) else company_addr.get("city", "")
     sup_address = company_addr.get("fullName", "")
-    sup_contact = company_partner.get("fullName", "")
+    sup_contact = company.get("_key_contact") or ""
     sup_phone = company_partner.get("fixedPhone", "")
 
     # Bank info
@@ -339,19 +449,23 @@ def render_invoice_html(data, rules=None):
 
     # Payment info
     payment_mode = inv.get("paymentMode", {})
-    payment_mode_name = payment_mode.get("name", "По сметка / By Bank Transfer EFT") if isinstance(payment_mode, dict) else ""
+    payment_mode_name = payment_mode.get("name", "") if isinstance(payment_mode, dict) else ""
     payment_cond = inv.get("paymentCondition", {})
-    payment_cond_name = payment_cond.get("name", "При получаване / Due upon receipt") if isinstance(payment_cond, dict) else ""
+    payment_cond_name = payment_cond.get("name", "") if isinstance(payment_cond, dict) else ""
 
     # Notes — use zone default if not specified
-    notes = inv.get("note", "") or zone.get("description_default", "")
+    # Determine deal description from product types on lines
+    # If invoice has a note, use it; otherwise derive from line product types
+    notes = inv.get("note", "")
+    if not notes:
+        product_types = set(l.get("_productType", "service") for l in lines)
+        if product_types == {"service"}:
+            notes = "Консултантска дейност / Consulting activity"
+        elif product_types <= {"storable", "non-storable"}:
+            notes = "Търговска дейност / Trading activity"
+        else:
+            notes = "Консултантска и търговска дейност / Consulting and trading activity"
     specific_notes = inv.get("specificNotes", "") or ""
-
-    # Tax display driven by zone rules
-    vat_display = zone.get("vat_display", "amount")
-    vat_label = zone.get("vat_text", "ДДС / VAT:").format(rate=int(tax / ex_tax * 100) if ex_tax else 0)
-    reverse_charge_text = zone.get("reverse_charge_text", "")
-    place_of_deal = zone.get("place_of_deal", "СОФИЯ / SOFIA\nБългария / Bulgaria").replace("\n", "<br>")
 
     def fmt_amount(val):
         """Format amount with or without currency symbol per zone."""
@@ -361,18 +475,87 @@ def render_invoice_html(data, rules=None):
         else:
             return f"{d:,.0f}" if d == d.to_integral_value() else f"{d:,.2f}"
 
+    # Tax display
+    place_of_deal = zone.get("place_of_deal", "СОФИЯ / SOFIA\nБългария / Bulgaria").replace("\n", "<br>")
+
+    # All values come directly from Axelor — no recalculation
+    # Tax breakdown from invoiceLineTaxList provides per-rate amounts
+    tax_legal_basis = rules.get("tax_legal_basis", {})
+    reverse_charge_text = ""
+    tax_rows_html = ""
+
+    if tax_breakdown:
+        for tb in tax_breakdown:
+            rate = Decimal(str(tb["rate"]))
+            tax_amt = Decimal(str(tb["tax_amount"]))
+            code = tb["tax_code"]
+
+            # Pick up legal basis from the first matching tax code
+            if not reverse_charge_text and code in tax_legal_basis and tax_legal_basis[code]:
+                reverse_charge_text = tax_legal_basis[code]
+
+            # Format the VAT line based on rate and zone
+            if rate == 0:
+                vat_display = zone.get("vat_display", "zero")
+                if vat_display == "dash":
+                    display_val = "--"
+                elif vat_display == "zero":
+                    display_val = "0"
+                else:
+                    display_val = fmt_amount(tax_amt)
+                rate_str = "0%" if vat_display == "zero" else ""
+            else:
+                rate_str = f"{int(rate)}%"
+                display_val = fmt_amount(tax_amt)
+
+            label = f"ДДС / VAT {rate_str}:".strip().rstrip(":") + ":"
+            tax_rows_html += f"""    <tr>
+        <td class="label-col">{label}</td>
+        <td class="amount-col">{display_val}</td>
+    </tr>\n"""
+    else:
+        # Fallback: single tax row from invoice totals
+        vat_display = zone.get("vat_display", "amount")
+        if tax == 0:
+            if vat_display == "dash":
+                display_val = "--"
+            elif vat_display == "zero":
+                display_val = "0"
+            else:
+                display_val = fmt_amount(tax)
+            rate_str = "0%" if vat_display == "zero" else ""
+        else:
+            rate_pct = int(tax / ex_tax * 100) if ex_tax else 0
+            rate_str = f"{rate_pct}%"
+            display_val = fmt_amount(tax)
+
+        label = f"ДДС / VAT {rate_str}:".strip().rstrip(":") + ":"
+        tax_rows_html = f"""    <tr>
+        <td class="label-col">{label}</td>
+        <td class="amount-col">{display_val}</td>
+    </tr>\n"""
+
+        # Fallback legal basis from line tax codes
+        for line in lines:
+            for tc in line.get("_taxCodes", []):
+                if tc in tax_legal_basis and tax_legal_basis[tc]:
+                    reverse_charge_text = tax_legal_basis[tc]
+                    break
+            if reverse_charge_text:
+                break
+
     # Build line items HTML
     lines_html = ""
     for i, line in enumerate(lines, 1):
         name = line.get("productName") or line.get("name") or ""
-        qty = line.get("qty", 0)
+        qty = Decimal(str(line.get("qty", 0)))
         price = Decimal(str(line.get("price", 0)))
         total = Decimal(str(line.get("exTaxTotal", 0)))
         lines_html += f"""
         <tr>
             <td class="center">{i}</td>
             <td>{name}</td>
-            <td class="center">{qty:g}</td>
+            <td class="center">{int(qty) if qty == qty.to_integral_value() else qty}</td>
             <td class="right">{fmt_amount(price)}</td>
             <td class="right">{fmt_amount(total)}</td>
         </tr>"""
@@ -581,13 +764,6 @@ h1 {{
         <td class="value">{sup_reg}</td>
     </tr>
     <tr>
-        <td class="label">Град<br><span class="sublabel">city / country</span></td>
-        <td class="value">{cust_city}</td>
-        <td></td>
-        <td class="label">Град<br><span class="sublabel">city / country</span></td>
-        <td class="value">{sup_city}</td>
-    </tr>
-    <tr>
         <td class="label">Адрес<br><span class="sublabel">address</span></td>
         <td class="value">{cust_address}</td>
         <td></td>
@@ -629,11 +805,7 @@ h1 {{
         <td class="label-col">Данъчна основа / Net Amount in Euro:</td>
         <td class="amount-col">{fmt_amount(ex_tax)}</td>
     </tr>
-    <tr>
-        <td class="label-col">{vat_label}</td>
-        <td class="amount-col">{'--' if vat_display == 'dash' else ('0' if vat_display == 'zero' else fmt_amount(tax))}</td>
-    </tr>
-    <tr>
+{tax_rows_html}    <tr>
         <td class="label-col">Сума за плащане / Total Amount in Euro:</td>
         <td class="amount-col">{fmt_amount(in_tax)}</td>
     </tr>
@@ -678,7 +850,7 @@ h1 {{
 <table class="signatures">
     <tr>
         <td>Получил:</td>
-        <td style="text-align:right">Съставил:&nbsp;&nbsp;<b>{sup_contact}</b></td>
+        <td style="text-align:right">Съставил:&nbsp;&nbsp;<b>{sup_contact if sup_contact else ''}</b></td>
     </tr>
 </table>
 
@@ -724,9 +896,10 @@ TEST_INVOICES = {
             "_bank": {"fullName": "Pro-credit Bank Bulgaria", "code": "PRCBBGSF"},
         },
         "lines": [
-            {"sequence": 1, "productName": "Direct Guest Consulting Services (Jan'26)Res", "qty": 433, "price": "7.00", "exTaxTotal": "3031.00"},
-            {"sequence": 2, "productName": "Direct Guest Consulting Services (Jan'26) Tel", "qty": 1019, "price": "1.69", "exTaxTotal": "1722.11"},
+            {"sequence": 1, "productName": "Direct Guest Consulting Services (Jan'26)Res", "qty": 433, "price": "7.00", "exTaxTotal": "3031.00", "_taxCodes": ["BG_SALES_EXPORT"], "_taxRates": [0], "_productType": "service"},
+            {"sequence": 2, "productName": "Direct Guest Consulting Services (Jan'26) Tel", "qty": 1019, "price": "1.69", "exTaxTotal": "1722.11", "_taxCodes": ["BG_SALES_EXPORT"], "_taxRates": [0], "_productType": "service"},
         ],
+        "tax_breakdown": [{"tax_code": "BG_SALES_EXPORT", "rate": "0", "base": "4753.11", "tax_amount": "0", "total": "4753.11"}],
     },
     "eu": {
         "invoice": {
@@ -764,10 +937,11 @@ TEST_INVOICES = {
             "_bank": {"fullName": "Pro-credit Bank Bulgaria", "code": "PRCBBGSF"},
         },
         "lines": [
-            {"sequence": 1, "productName": "Consulting services \u2013 Mar 2026", "qty": 1, "price": "15141", "exTaxTotal": "15141"},
-            {"sequence": 2, "productName": "Fleur de Ville Package \u2013 Feb 2026", "qty": 1, "price": "2400", "exTaxTotal": "2400"},
-            {"sequence": 3, "productName": "Additional coverage \u2013 Feb 2026", "qty": 1, "price": "180", "exTaxTotal": "180"},
+            {"sequence": 1, "productName": "Consulting services \u2013 Mar 2026", "qty": 1, "price": "15141", "exTaxTotal": "15141", "_taxCodes": ["BG_SALES_EU"], "_taxRates": [0], "_productType": "service"},
+            {"sequence": 2, "productName": "Fleur de Ville Package \u2013 Feb 2026", "qty": 1, "price": "2400", "exTaxTotal": "2400", "_taxCodes": ["BG_SALES_EU"], "_taxRates": [0], "_productType": "service"},
+            {"sequence": 3, "productName": "Additional coverage \u2013 Feb 2026", "qty": 1, "price": "180", "exTaxTotal": "180", "_taxCodes": ["BG_SALES_EU"], "_taxRates": [0], "_productType": "service"},
         ],
+        "tax_breakdown": [{"tax_code": "BG_SALES_EU", "rate": "0", "base": "17721", "tax_amount": "0", "total": "17721"}],
     },
     "gb": {
         "invoice": {
@@ -805,11 +979,56 @@ TEST_INVOICES = {
             "_bank": {"fullName": "Pro-credit Bank Bulgaria", "code": "PRCBBGSF"},
         },
         "lines": [
-            {"sequence": 1, "productName": "Direct Guest Services SCL (Feb'26) Res", "qty": 89, "price": "7.90", "exTaxTotal": "703.10"},
-            {"sequence": 2, "productName": "Direct Guest Services SCL (Feb'26) Tel", "qty": 1172, "price": "1.69", "exTaxTotal": "1980.68"},
-            {"sequence": 3, "productName": "Direct Guest Services OHS (Feb'26) Res", "qty": 80, "price": "7.90", "exTaxTotal": "632.00"},
-            {"sequence": 4, "productName": "Direct Guest Services OHS (Feb'26) Tel", "qty": 521, "price": "1.69", "exTaxTotal": "880.49"},
+            {"sequence": 1, "productName": "Direct Guest Services SCL (Feb'26) Res", "qty": 89, "price": "7.90", "exTaxTotal": "703.10", "_taxCodes": ["BG_SALES_EXPORT"], "_taxRates": [0], "_productType": "service"},
+            {"sequence": 2, "productName": "Direct Guest Services SCL (Feb'26) Tel", "qty": 1172, "price": "1.69", "exTaxTotal": "1980.68", "_taxCodes": ["BG_SALES_EXPORT"], "_taxRates": [0], "_productType": "service"},
+            {"sequence": 3, "productName": "Direct Guest Services OHS (Feb'26) Res", "qty": 80, "price": "7.90", "exTaxTotal": "632.00", "_taxCodes": ["BG_SALES_EXPORT"], "_taxRates": [0], "_productType": "service"},
+            {"sequence": 4, "productName": "Direct Guest Services OHS (Feb'26) Tel", "qty": 521, "price": "1.69", "exTaxTotal": "880.49", "_taxCodes": ["BG_SALES_EXPORT"], "_taxRates": [0], "_productType": "service"},
         ],
+        "tax_breakdown": [{"tax_code": "BG_SALES_EXPORT", "rate": "0", "base": "4196.27", "tax_amount": "0", "total": "4196.27"}],
+    },
+    "bg": {
+        "invoice": {
+            "invoiceId": "0000000390",
+            "invoiceDate": "15.03.2026",
+            "originDate": "15.03.2026",
+            "exTaxTotal": "5000.00",
+            "taxTotal": "1000.00",
+            "inTaxTotal": "6000.00",
+            "partnerTaxNbr": "BG123456789",
+            "addressStr": "бул. Витоша 100",
+            "note": "Консултатска дейност",
+            "paymentMode": {"name": "По сметка"},
+            "paymentCondition": {"name": "30 дни"},
+        },
+        "partner": {
+            "fullName": "Тест Клиент ЕООД",
+            "name": "Тест Клиент ЕООД",
+            "taxNbr": "BG123456789",
+            "registrationCode": "123456789",
+            "_address": {"fullName": "бул. Витоша 100", "city": "София"},
+        },
+        "contact": {"fullName": "Иван Иванов", "name": "Иванов", "firstName": "Иван"},
+        "company": {
+            "name": "Бихайв Хоспиталити ООД // Beehive Hospitality LTD",
+            "_partner": {
+                "fullName": "Beehive Hospitality LTD",
+                "name": "Beehive Hospitality LTD",
+                "taxNbr": "BG202984336",
+                "registrationCode": "202984336",
+                "fixedPhone": "+359 2 439 1563",
+            },
+            "_address": {"fullName": "3A Zhivopisna Str", "city": "Sofia - Bulgaria"},
+            "_key_contact": "Vladimir Martinov",
+        },
+        "bank": {
+            "iban": "BG91PRCB92301447324310",
+            "_bank": {"fullName": "Pro-credit Bank Bulgaria", "code": "PRCBBGSF"},
+        },
+        "lines": [
+            {"sequence": 1, "productName": "Consulting services \u2013 Mar 2026", "qty": 1, "price": "3000.00", "exTaxTotal": "3000.00", "_taxCodes": ["BG_SALES_20P"], "_taxRates": [20], "_productType": "service"},
+            {"sequence": 2, "productName": "Software development \u2013 Mar 2026", "qty": 1, "price": "2000.00", "exTaxTotal": "2000.00", "_taxCodes": ["BG_SALES_20P"], "_taxRates": [20], "_productType": "service"},
+        ],
+        "tax_breakdown": [{"tax_code": "BG_SALES_20P", "rate": "20", "base": "5000.00", "tax_amount": "1000.00", "total": "6000.00"}],
     },
 }
 
@@ -827,43 +1046,49 @@ def main():
     parser.add_argument("--invoice-id", type=int, help="Axelor invoice record ID")
     parser.add_argument("--test", action="store_true", help="Generate test invoice without Axelor")
     parser.add_argument("--variant", default="uk", choices=list(TEST_INVOICES.keys()),
-                        help="Test variant: uk (non-EU), eu (EU), gb (non-EU with GB prefix)")
+                        help="Test variant: uk (non-EU), eu (EU), gb (non-EU with GB prefix), bg (domestic 20%%)")
     parser.add_argument("--all-tests", action="store_true", help="Generate all test variants")
+    parser.add_argument("--server", "-s", default="local", choices=["local", "production"],
+                        help="Target server: local (localhost:8080) or production (192.168.1.28)")
     parser.add_argument("--output", "-o", help="Output PDF path")
     args = parser.parse_args()
 
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    # Load env for target server
+    load_env_file(args.server)
+    cfg = get_config()
+    os.makedirs(cfg["output_dir"], exist_ok=True)
     rules = load_rules()
 
     if args.all_tests:
         for variant in TEST_INVOICES:
             data = generate_test_invoice(variant)
             inv_num = data["invoice"]["invoiceId"]
-            output_path = os.path.join(OUTPUT_DIR, f"TEST_{variant.upper()}_{inv_num}.pdf")
+            output_path = os.path.join(cfg["output_dir"], f"TEST_{variant.upper()}_{inv_num}.pdf")
             html = render_invoice_html(data, rules)
             HTML(string=html).write_pdf(output_path)
-            zone = detect_tax_zone(data["invoice"].get("partnerTaxNbr", ""), rules)
+            zone = detect_tax_zone(data["invoice"].get("partnerTaxNbr") or "", rules)
             print(f"  [{zone['id']:>6s}] {output_path}")
         return
 
     if args.test:
         data = generate_test_invoice(args.variant)
         inv_num = data["invoice"]["invoiceId"]
-        output_path = args.output or os.path.join(OUTPUT_DIR, f"TEST_{args.variant.upper()}_{inv_num}.pdf")
+        output_path = args.output or os.path.join(cfg["output_dir"], f"TEST_{args.variant.upper()}_{inv_num}.pdf")
     elif args.invoice_id:
-        client = AxelorClient(AXELOR_URL, AXELOR_USER, AXELOR_PASS)
+        print(f"Connecting to {cfg['url']}...")
+        client = AxelorClient(cfg["url"], cfg["user"], cfg["password"])
         data = fetch_invoice_data(client, args.invoice_id)
         inv_num = data["invoice"].get("invoiceId", str(args.invoice_id))
         partner_name = data["partner"].get("name", "Unknown")
         output_path = args.output or os.path.join(
-            OUTPUT_DIR, f"INVOICE_{inv_num}_{partner_name}.pdf"
+            cfg["output_dir"], f"INVOICE_{inv_num}_{partner_name}.pdf"
         )
     else:
         parser.error("Provide --invoice-id, --test, or --all-tests")
 
     html = render_invoice_html(data, rules)
     HTML(string=html).write_pdf(output_path)
-    zone = detect_tax_zone(data["invoice"].get("partnerTaxNbr", ""), rules)
+    zone = detect_tax_zone(data["invoice"].get("partnerTaxNbr") or "", rules)
     print(f"Invoice generated [{zone['id']}]: {output_path}")
 
 

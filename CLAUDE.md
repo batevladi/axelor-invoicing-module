@@ -148,6 +148,7 @@ Configured in `.env.*` files:
 - **Axelor tax not calculating:** `activeTaxLine` must be set on each Tax record — without it, Axelor silently uses 0%
 - **Axelor `contactPartner` often null:** Invoice `contactPartner` is not auto-populated — need fallback to partner's `contactPartnerSet` with `isMainContact=True`
 - **Null safety in API responses:** Axelor returns `None` not `{}` for empty relations — always use `(field or {}).get()` pattern
+- **`partnerTaxNbr` null on invoices:** Axelor stores the key with value `None` (not absent) — `dict.get(key, default)` returns `None` instead of the fallback. Must use `inv.get("partnerTaxNbr") or partner.get("taxNbr") or ""` pattern for all tax/registration fields
 - **Decimal types from API:** Axelor returns numbers as strings — must convert with `Decimal(str(value))`
 - **`description_default` in zone rules:** Was a leftover fallback that overrode product-type detection — removed in favour of dynamic detection
 - **Symlink SCRIPT_DIR:** `os.path.abspath(__file__)` doesn't resolve symlinks — use `os.path.realpath(__file__)` when script is symlinked from `/usr/local/bin/`
