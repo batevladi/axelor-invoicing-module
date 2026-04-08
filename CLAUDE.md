@@ -1,0 +1,178 @@
+# Axelor Invoice Generator
+
+Bulgarian bilingual invoice PDF generator for Axelor Open Suite. External tool that fetches data from Axelor REST API and renders PDF using Python + WeasyPrint, avoiding Axelor's complex BIRT templates.
+
+## Key Decisions
+
+### Tax Calculation — Axelor is the Single Source of Truth
+- **No tax calculations in the PDF generator** — all amounts (net, tax, gross) come directly from Axelor
+- Tax breakdown comes from `invoiceLineTaxList` (per-rate summary) on the invoice
+- The `inAti` (price includes tax) approach in Axelor produces more accurate results than entering net prices and calculating tax forward
+
+### Tax Legal Basis — Config-Driven from Tax Codes
+- Reverse charge / legal basis text is driven by the **Axelor tax code** on invoice lines, not the customer zone
+- Tax codes are mapped to legal text in `invoice_rules.json` → `tax_legal_basis` section
+- To add a new tax reason: add a line to `tax_legal_basis` — no code changes needed
+
+### Deal Description — Auto-Derived from Product Types
+- If invoice has a note field set, that takes priority
+- Otherwise, derived from product types on the invoice lines:
+  - All services → "Консултантска дейност / Consulting activity"
+  - All products (storable/non-storable) → "Търговска дейност / Trading activity"
+  - Mixed → "Консултантска и търговска дейност / Consulting and trading activity"
+- Product type comes from `productTypeSelect` on the Axelor product record
+
+### МОЛ (Director/Contact) Resolution
+- **Customer МОЛ:** Invoice's `contactPartner` field → falls back to customer partner's main contact (`isMainContact=True` in `contactPartnerSet`)
+- **Supplier МОЛ:** Company partner's main contact (`isMainContact=True` in `contactPartnerSet`)
+- **Signature (Съставил):** Same as supplier МОЛ — the company's key contact
+- Contact name formatted as "FirstName LastName" (not the Axelor "P0004 - LastName FirstName" format)
+
+### Invoice Format — Three Tax Zones
+Customer VAT prefix determines formatting automatically via `invoice_rules.json`:
+
+| Zone | VAT Prefix | VAT Line | € Symbol | Place of Deal |
+|---|---|---|---|---|
+| **domestic** (BG) | `BG...` | `ДДС / VAT {rate}%:` with amount | Yes | СОФИЯ / SOFIA, България / Bulgaria |
+| **eu** | `AT/BE/DE/FR/...` | `ДДС / VAT 0%: 0` | No | СОФИЯ |
+| **non_eu** | `GB/US/...` or none | `ДДС / VAT: --` | Yes | СОФИЯ / SOFIA, България / Bulgaria |
+
+### Desktop App
+- **GTK4 + Adwaita GNOME app** for invoice generation
+- Server selector (production/local) with auto-switching of config and output folder
+- Invoice search/list from Axelor API with multi-select
+- Configurable PDF output folder (defaults from `.env.*` files, overridable via browse)
+- Auto-opens generated PDF in system viewer (Evince via `Gtk.show_uri`) after generation
+- Available from GNOME app launcher ("Axelor Invoice Generator") and CLI (`invoice-app`)
+- **Important:** Desktop app runs code in memory — must be restarted after code changes
+
+### Stamp/Signature
+- Extracted from original invoice PDFs but quality was poor
+- **TODO:** User will supply a better stamp image — place at `assets/stamp_signature.png` (transparent PNG) and re-enable in template
+
+## Architecture
+
+```
+Axelor ERP (Docker)          Invoice Generator
+┌──────────────────┐         ┌─────────────────────────┐
+│ Axelor App :8080 │◄──API──►│ generate_invoice.py     │
+│ PostgreSQL :5432 │         │ invoice_rules.json      │
+└──────────────────┘         │ .env.production/.local  │
+  All calculations           └──────┬──────────────────┘
+  done here                         │
+                              ┌─────┴─────┐
+                              │           │
+                         CLI tool    GTK4 Desktop App
+                        gen-invoice   invoice_app.py
+                              │           │
+                              ▼           ▼
+                         PDF Invoice  PDF + Preview
+                    (Bulgarian bilingual)
+```
+
+## Data Flow
+
+1. **Totals:** `exTaxTotal`, `taxTotal`, `inTaxTotal` from invoice record
+2. **Tax breakdown:** `invoiceLineTaxList` → per-rate base, tax amount, tax code
+3. **Legal basis:** Tax code → `invoice_rules.json` → `tax_legal_basis` mapping
+4. **Customer МОЛ:** Invoice `contactPartner` → fallback: customer partner's main contact
+5. **Supplier МОЛ:** Company partner's main contact (`isMainContact=True`)
+6. **Bank details:** Invoice `companyBankDetails` → fallback: company's first bank account
+7. **Deal description:** Invoice `note` → fallback: auto-derived from line product types
+8. **Zone formatting:** Customer VAT prefix → `invoice_rules.json` → `tax_zones`
+
+## Infrastructure
+
+### Axelor Tax Configuration on Production
+- **BG_SALES_20P** — Standard rate sale (20%) — set as default `customerSalesTax`
+- **BG_SALES_EU** — Sales to EU customers (0%)
+- **BG_SALES_EXPORT** — Zero rated export sale (0%)
+- All three have `activeTaxLine` linked (required for Axelor to calculate tax)
+- Product prices should be entered **VAT-inclusive** (`inAti=True`) for best accuracy
+
+### Axelor Companies on Production
+- **Company 1:** Бихайв Хоспиталити ООД // Beehive Hospitality LTD
+  - Partner ID 2, VAT BG202984336, Reg 202984336, Phone +359 2 439 1563
+  - Key contact: Vladimir Martinov (Partner ID 4, `isMainContact=True`)
+  - Bank: BG91PRCB92301447324310, ProCredit Bank, PRCBBGSF
+- **Company 2:** Кукибайт ООД // Cookiebite Ltd
+  - Partner ID 3, not VAT registered, Reg 207621951, Phone +359 2 439 1563
+  - No contacts set up yet
+  - Bank: BG93PRCB92301453424701, ProCredit Bank, PRCBBGSF
+- Invoice numbering: starts at 0000000386 (10-digit, no prefix)
+
+### Axelor Credentials
+- Admin: `admin` / `admin` (set during DB seed, NOT from APP_PASS env var)
+- Production PostgreSQL: `axelor` / `Axel0r_Pr0d!28`
+
+## Project Structure
+
+```
+invoice-generator/
+├── generate_invoice.py          # Core script — API fetch + PDF render
+├── invoice_app.py               # GTK4 GNOME desktop app
+├── invoice_rules.json           # Tax zone rules + tax legal basis mapping
+├── .env.production              # Production: URL, credentials, output folder
+├── .env.local                   # Local: URL, credentials, output folder
+└── assets/
+    ├── stamp_signature.png      # Stamp overlay (TODO: replace with better image)
+    └── stamp_image_0.jpeg       # Original extracted stamp (poor quality)
+```
+
+## Commands
+
+```bash
+# --- CLI ---
+gen-invoice --invoice-id 1                     # From production (default)
+gen-invoice --invoice-id 1 --server local      # From local Axelor
+gen-invoice --invoice-id 1 -o ~/inv.pdf        # Custom output
+gen-invoice --all-tests                        # All 4 test variants (uk/eu/gb/bg)
+gen-invoice --test --variant bg                # Single test (domestic 20%)
+
+# --- Desktop App ---
+invoice-app                                    # Launch from terminal
+# Or search "Axelor Invoice Generator" in GNOME Activities
+```
+
+## PDF Output Folders
+
+Configured in `.env.*` files:
+- **Production:** `~/Documents/Invoices/Production/`
+- **Local:** `~/Documents/Invoices/Local/`
+
+## Bugs Fixed / Lessons Learned
+
+- **PDF Open from GTK app:** `subprocess.Popen(xdg-open)` silently fails from GTK context — use `Gtk.show_uri()` instead
+- **Partner names:** Axelor `fullName` includes sequence prefix ("P0001 - Name") — always use `name` field for display
+- **Desktop app caches code in memory:** After code changes, must kill and restart the app process
+- **Axelor tax not calculating:** `activeTaxLine` must be set on each Tax record — without it, Axelor silently uses 0%
+- **Axelor `contactPartner` often null:** Invoice `contactPartner` is not auto-populated — need fallback to partner's `contactPartnerSet` with `isMainContact=True`
+- **Null safety in API responses:** Axelor returns `None` not `{}` for empty relations — always use `(field or {}).get()` pattern
+- **Decimal types from API:** Axelor returns numbers as strings — must convert with `Decimal(str(value))`
+- **`description_default` in zone rules:** Was a leftover fallback that overrode product-type detection — removed in favour of dynamic detection
+- **Symlink SCRIPT_DIR:** `os.path.abspath(__file__)` doesn't resolve symlinks — use `os.path.realpath(__file__)` when script is symlinked from `/usr/local/bin/`
+
+## EU/Bulgarian Compliance Notes
+
+- Bulgaria adopted Euro on January 1, 2026 — all amounts in EUR
+- SAF-T compliance rolling out in 2026 for large enterprises
+- No Bulgarian localization exists for Axelor (no CoA, no NRA VAT reports) — must be built
+- Odoo has the most mature BG localization (`rosenvladimirov/l10n-bulgaria`) for reference
+
+## Dependencies
+
+- Python 3.12+
+- `weasyprint` — HTML to PDF rendering
+- `requests` — Axelor REST API client
+- `PyGObject` (GTK4 + Adwaita) — desktop app UI
+- `Pillow` — image processing (stamp)
+- `PyMuPDF` — PDF image extraction
+
+## TODO
+
+- [ ] Supply better stamp/signature image (transparent PNG)
+- [ ] Add batch invoice generation with date range filter
+- [ ] Migrate GTK TreeView to ColumnView (remove deprecation warnings)
+- [ ] Set up contacts for Cookiebite company
+- [ ] Add product accounting accounts (saleAccount) for proper ventilation
+- [ ] Set up email sending from generated PDFs (SMTP integration)
