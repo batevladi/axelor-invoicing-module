@@ -548,13 +548,17 @@ def render_invoice_html(data, rules=None):
     lines_html = ""
     for i, line in enumerate(lines, 1):
         name = line.get("productName") or line.get("name") or ""
+        desc = (line.get("description") or "").strip()
         qty = Decimal(str(line.get("qty", 0)))
         price = Decimal(str(line.get("price", 0)))
         total = Decimal(str(line.get("exTaxTotal", 0)))
+        name_cell = name
+        if desc:
+            name_cell += f'<br><span class="line-desc">{desc}</span>'
         lines_html += f"""
         <tr>
             <td class="center">{i}</td>
-            <td>{name}</td>
+            <td>{name_cell}</td>
             <td class="center">{int(qty) if qty == qty.to_integral_value() else qty}</td>
             <td class="right">{fmt_amount(price)}</td>
             <td class="right">{fmt_amount(total)}</td>
@@ -654,6 +658,10 @@ h1 {{
 }}
 .items .center {{ text-align: center; }}
 .items .right {{ text-align: right; }}
+.line-desc {{
+    font-size: 7.5pt;
+    color: #777;
+}}
 
 /* Totals */
 .totals {{
@@ -979,10 +987,10 @@ TEST_INVOICES = {
             "_bank": {"fullName": "Pro-credit Bank Bulgaria", "code": "PRCBBGSF"},
         },
         "lines": [
-            {"sequence": 1, "productName": "Direct Guest Services SCL (Feb'26) Res", "qty": 89, "price": "7.90", "exTaxTotal": "703.10", "_taxCodes": ["BG_SALES_EXPORT"], "_taxRates": [0], "_productType": "service"},
-            {"sequence": 2, "productName": "Direct Guest Services SCL (Feb'26) Tel", "qty": 1172, "price": "1.69", "exTaxTotal": "1980.68", "_taxCodes": ["BG_SALES_EXPORT"], "_taxRates": [0], "_productType": "service"},
-            {"sequence": 3, "productName": "Direct Guest Services OHS (Feb'26) Res", "qty": 80, "price": "7.90", "exTaxTotal": "632.00", "_taxCodes": ["BG_SALES_EXPORT"], "_taxRates": [0], "_productType": "service"},
-            {"sequence": 4, "productName": "Direct Guest Services OHS (Feb'26) Tel", "qty": 521, "price": "1.69", "exTaxTotal": "880.49", "_taxCodes": ["BG_SALES_EXPORT"], "_taxRates": [0], "_productType": "service"},
+            {"sequence": 1, "productName": "Direct Guest Services SCL (Feb'26) Res", "description": "SCL - February 2026", "qty": 89, "price": "7.90", "exTaxTotal": "703.10", "_taxCodes": ["BG_SALES_EXPORT"], "_taxRates": [0], "_productType": "service"},
+            {"sequence": 2, "productName": "Direct Guest Services SCL (Feb'26) Tel", "description": "SCL - February 2026", "qty": 1172, "price": "1.69", "exTaxTotal": "1980.68", "_taxCodes": ["BG_SALES_EXPORT"], "_taxRates": [0], "_productType": "service"},
+            {"sequence": 3, "productName": "Direct Guest Services OHS (Feb'26) Res", "description": "OHS - February 2026", "qty": 80, "price": "7.90", "exTaxTotal": "632.00", "_taxCodes": ["BG_SALES_EXPORT"], "_taxRates": [0], "_productType": "service"},
+            {"sequence": 4, "productName": "Direct Guest Services OHS (Feb'26) Tel", "description": "OHS - February 2026", "qty": 521, "price": "1.69", "exTaxTotal": "880.49", "_taxCodes": ["BG_SALES_EXPORT"], "_taxRates": [0], "_productType": "service"},
         ],
         "tax_breakdown": [{"tax_code": "BG_SALES_EXPORT", "rate": "0", "base": "4196.27", "tax_amount": "0", "total": "4196.27"}],
     },

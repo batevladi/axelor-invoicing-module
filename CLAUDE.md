@@ -14,6 +14,11 @@ Bulgarian bilingual invoice PDF generator for Axelor Open Suite. External tool t
 - Tax codes are mapped to legal text in `invoice_rules.json` → `tax_legal_basis` section
 - To add a new tax reason: add a line to `tax_legal_basis` — no code changes needed
 
+### Invoice Line Description — Optional Sub-Label
+- If an invoice line has a `description` field set in Axelor, it renders below the product name in smaller, lighter text (7.5pt, #777)
+- Used to distinguish entries that would otherwise look duplicated (e.g., "SCL - February 2026" vs "OHS - February 2026" under identical service names)
+- Lines without a description render exactly as before — no visual change
+
 ### Deal Description — Auto-Derived from Product Types
 - If invoice has a note field set, that takes priority
 - Otherwise, derived from product types on the invoice lines:
