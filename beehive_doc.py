@@ -5,8 +5,8 @@ Wraps HTML content in corporate branding (logo, colors, fonts, A4 layout)
 and renders to PDF via WeasyPrint.
 
 Usage as CLI:
-    python3 beehive_doc.py --html /tmp/doc.html --title "Оферта" --output ~/out.pdf
-    python3 beehive_doc.py --filename --doc-type оферта --client-code NCFBG
+    python3 beehive_doc.py render --html /tmp/doc.html --title "Оферта" --output ~/out.pdf
+    python3 beehive_doc.py filename --doc-type оферта --client-code NCFBG
 
 Usage as module:
     from beehive_doc import render_document, generate_filename, get_base_css, embed_logo
