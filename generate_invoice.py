@@ -400,8 +400,20 @@ def render_invoice_html(data, rules=None):
     stamp_b64 = load_stamp_b64()
 
     invoice_number = inv.get("invoiceId", "")
-    invoice_date = inv.get("invoiceDate", "")
-    origin_date = inv.get("originDate", invoice_date)
+    invoice_date_raw = inv.get("invoiceDate", "")
+    origin_date_raw = inv.get("originDate") or invoice_date_raw
+
+    def format_date_bg(date_str):
+        """Format YYYY-MM-DD to DD.MM.YYYY (Bulgarian standard)."""
+        if not date_str:
+            return ""
+        parts = date_str.split("-")
+        if len(parts) == 3:
+            return f"{parts[2]}.{parts[1]}.{parts[0]}"
+        return date_str
+
+    invoice_date = format_date_bg(invoice_date_raw)
+    origin_date = format_date_bg(origin_date_raw)
 
     # Detect tax zone from customer VAT
     cust_vat_raw = inv.get("partnerTaxNbr") or partner.get("taxNbr") or ""

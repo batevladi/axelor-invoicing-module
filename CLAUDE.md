@@ -157,6 +157,8 @@ Configured in `.env.*` files:
 - **Decimal types from API:** Axelor returns numbers as strings — must convert with `Decimal(str(value))`
 - **`description_default` in zone rules:** Was a leftover fallback that overrode product-type detection — removed in favour of dynamic detection
 - **Symlink SCRIPT_DIR:** `os.path.abspath(__file__)` doesn't resolve symlinks — use `os.path.realpath(__file__)` when script is symlinked from `/usr/local/bin/`
+- **`originDate` null on invoices:** Same null-safety issue as `partnerTaxNbr` — Axelor returns `None` not absent. Use `inv.get("originDate") or invoice_date` pattern. Falls back to invoice date.
+- **Date format from Axelor:** API returns `YYYY-MM-DD` but Bulgarian standard is `DD.MM.YYYY` — `format_date_bg()` converts all dates (invoice date + fiscal date) to Bulgarian format
 
 ## EU/Bulgarian Compliance Notes
 
