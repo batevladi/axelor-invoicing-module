@@ -102,7 +102,12 @@ class AxelorClient:
         }
         resp = self.session.post(endpoint, json=payload)
         resp.raise_for_status()
-        return resp.json().get("data", [])
+        data = resp.json()
+        # Axelor returns HTTP 200 with status < 0 on a query/parse error; don't
+        # silently swallow that as an empty result set (consistent with fetch()).
+        if data.get("status") != 0:
+            raise RuntimeError(f"API error: {data}")
+        return data.get("data", [])
 
 
 def fetch_invoice_data(client, invoice_id):

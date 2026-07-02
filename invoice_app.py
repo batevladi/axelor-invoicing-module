@@ -13,7 +13,11 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Gtk, Adw, GLib, Gio, Pango
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+from decimal import Decimal, InvalidOperation
+
+# realpath (not abspath) so the script resolves correctly when run via the
+# /usr/local/bin symlink — matches the sibling GTK apps.
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, SCRIPT_DIR)
 
 from generate_invoice import (
@@ -21,6 +25,16 @@ from generate_invoice import (
     load_rules, load_env_file, get_config, detect_tax_zone,
 )
 from weasyprint import HTML
+
+# Config keys owned by the .env.* files. When switching servers we clear ONLY
+# these (not the whole os.environ) so load_env_file's setdefault re-reads them
+# fresh, without discarding HOME/DISPLAY/PATH/DBUS_SESSION_BUS_ADDRESS/etc.
+_MANAGED_ENV_KEYS = ("AXELOR_URL", "AXELOR_USER", "AXELOR_PASS", "INVOICE_OUTPUT_DIR")
+
+
+def _reset_server_env():
+    for _k in _MANAGED_ENV_KEYS:
+        os.environ.pop(_k, None)
 
 
 class InvoiceApp(Adw.Application):
@@ -191,7 +205,7 @@ class InvoiceWindow(Adw.ApplicationWindow):
         return ["production", "local"][idx]
 
     def _load_server_config(self):
-        os.environ.clear()
+        _reset_server_env()
         load_env_file(self._get_server_name())
         cfg = get_config()
         self.folder_entry.set_text(cfg["output_dir"])
@@ -210,7 +224,7 @@ class InvoiceWindow(Adw.ApplicationWindow):
 
         def do_connect():
             try:
-                os.environ.clear()
+                _reset_server_env()
                 load_env_file(server)
                 cfg = get_config()
                 client = AxelorClient(cfg["url"], cfg["user"], cfg["password"])
@@ -315,6 +329,10 @@ class InvoiceWindow(Adw.ApplicationWindow):
 
     def _fetch_invoices(self, domain):
         self.status_label.set_text("Loading...")
+        # Guard against out-of-order results: a rapid second search must not be
+        # overwritten by a slower earlier one. Each fetch stamps a generation id.
+        self._fetch_gen = getattr(self, "_fetch_gen", 0) + 1
+        gen = self._fetch_gen
 
         def do_fetch():
             try:
@@ -324,17 +342,24 @@ class InvoiceWindow(Adw.ApplicationWindow):
                     fields=[
                         "invoiceId", "partner.fullName", "partner.name",
                         "invoiceDate", "inTaxTotal", "statusSelect",
-                        "partnerTaxNbr", "currency.symbol", "amountRemaining",
+                        "partnerTaxNbr", "partner.taxNbr",
+                        "currency.symbol", "amountRemaining",
                     ],
                     limit=100,
                 )
-                GLib.idle_add(self._populate_list, results)
+                GLib.idle_add(self._populate_list, results, gen)
             except Exception as e:
-                GLib.idle_add(lambda: self.status_label.set_text(f"Error: {str(e)[:50]}"))
+                # Evaluate the message eagerly: Python 3 unbinds `e` when the
+                # except block exits, so a deferred lambda would raise NameError.
+                msg = str(e)[:50]
+                GLib.idle_add(lambda: self.status_label.set_text(f"Error: {msg}"))
 
         threading.Thread(target=do_fetch, daemon=True).start()
 
-    def _populate_list(self, results):
+    def _populate_list(self, results, gen=None):
+        # Drop stale results from a superseded fetch.
+        if gen is not None and gen != getattr(self, "_fetch_gen", gen):
+            return
         self.store.clear()
         self.invoices = results
         status_map = {1: "Draft", 2: "Validated", 3: "Ventilated", 4: "Cancelled"}
@@ -349,15 +374,22 @@ class InvoiceWindow(Adw.ApplicationWindow):
             else:
                 partner = inv.get("partner.name") or inv.get("partner.fullName", "")
             date = inv.get("invoiceDate", "") or ""
-            total = inv.get("inTaxTotal", "0")
-            currency = inv.get("currency.symbol") or inv.get("currency", {}).get("symbol", "€") if isinstance(inv.get("currency"), dict) else "€"
+            # Axelor stores these keys present-but-None, so a .get(k, default)
+            # default is ignored — use `or` to apply the fallback on None.
+            total = inv.get("inTaxTotal") or "0"
+            currency = (inv.get("currency.symbol")
+                        or (inv.get("currency") or {}).get("symbol")
+                        or "€")
             status_code = inv.get("statusSelect", 0)
-            amount_remaining = float(inv.get("amountRemaining") or 0)
+            try:
+                amount_remaining = Decimal(str(inv.get("amountRemaining") or 0))
+            except (InvalidOperation, ValueError):
+                amount_remaining = Decimal(0)
             if status_code == 3 and amount_remaining == 0:
                 status = "Paid"
             else:
                 status = status_map.get(status_code, "?")
-            vat = inv.get("partnerTaxNbr", "")
+            vat = inv.get("partnerTaxNbr") or inv.get("partner.taxNbr") or ""
             zone = detect_tax_zone(vat, self.rules).get("id", "?")
 
             self.store.append([inv_id, inv_num, partner, date, f"{currency}{total}", status, zone])
@@ -414,7 +446,11 @@ class InvoiceWindow(Adw.ApplicationWindow):
                     data = fetch_invoice_data(self.client, rec_id)
                     html = render_invoice_html(data, self.rules)
                     safe_partner = "".join(c for c in partner_name if c.isalnum() or c in " _-").strip().replace(" ", "_")
-                    filename = f"INVOICE_{inv_num}_{safe_partner}.pdf"
+                    # Draft invoices have no invoiceId (Axelor assigns it at
+                    # ventilation); fall back to the unique record id so two
+                    # drafts for the same partner don't overwrite each other.
+                    inv_label = inv_num or f"DRAFT{rec_id}"
+                    filename = f"INVOICE_{inv_label}_{safe_partner}.pdf"
                     filepath = os.path.join(output_dir, filename)
                     HTML(string=html).write_pdf(filepath)
                     generated.append((rec_id, filepath))
