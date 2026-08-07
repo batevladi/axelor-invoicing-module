@@ -144,6 +144,7 @@ def fetch_invoice_data(client, invoice_id):
         [
             "invoiceId", "invoiceDate", "dueDate", "originDate",
             "exTaxTotal", "taxTotal", "inTaxTotal",
+            "companyExTaxTotal", "companyTaxTotal", "companyInTaxTotal",
             "partner", "partner.fullName", "partner.name",
             "partner.taxNbr", "partner.registrationCode",
             "partner.fixedPhone", "partner.mainAddress",
@@ -495,8 +496,12 @@ def render_invoice_html(data, rules=None):
     if rules is None:
         rules = load_rules()
     zone = detect_tax_zone(cust_vat_raw, rules)
-    show_symbol = zone.get("show_currency_symbol", True)
-    currency_symbol = "€" if show_symbol else ""
+    currency = resolve_currency(data, rules)
+    is_eur = currency["code"] == DEFAULT_CURRENCY_CODE
+    # The EU zone prints bare numbers for EUR. A foreign currency always shows
+    # its symbol — an unlabelled foreign amount is the bug this fixes.
+    show_symbol = zone.get("show_currency_symbol", True) or not is_eur
+    currency_symbol = currency["symbol"] if show_symbol else ""
 
     # Customer info
     cust_name = partner.get("name") or partner.get("simpleFullName") or partner.get("fullName", "")
@@ -532,7 +537,7 @@ def render_invoice_html(data, rules=None):
     in_tax = Decimal(str(inv.get("inTaxTotal", 0)))
 
     # Amount in words
-    words = amount_in_words_bg(in_tax)
+    words = amount_in_words_bg(in_tax, currency)
 
     # Payment info
     payment_mode = inv.get("paymentMode", {})
@@ -561,6 +566,50 @@ def render_invoice_html(data, rules=None):
             return f"{currency_symbol}{d:,.2f}"
         else:
             return f"{d:,.0f}" if d == d.to_integral_value() else f"{d:,.2f}"
+
+    def fmt_eur(val):
+        """Format an amount in the company's accounting currency."""
+        eur = (rules.get("currencies") or {}).get(DEFAULT_CURRENCY_CODE) or {}
+        return f"{eur.get('symbol', '€')}{Decimal(str(val)):,.2f}"
+
+    # --- EUR equivalent (ЗДДС чл.114) — foreign-currency invoices only ---
+    equiv_rows_html = ""
+    co_ex = Decimal(str(inv.get("companyExTaxTotal") or 0))
+    co_tax = Decimal(str(inv.get("companyTaxTotal") or 0))
+    co_in = Decimal(str(inv.get("companyInTaxTotal") or 0))
+    # Axelor's validate step zeroes the company amounts until they are re-patched
+    # (see bg-coa/README.md). A missing equivalent is acceptable; a false €0.00 on
+    # a чл.114 row is not — so render nothing unless a company amount is present.
+    if not is_eur and (co_in or co_ex):
+        rows = []
+        if tax != 0:
+            rows.append(("Данъчна основа / Net equivalent in EUR:", fmt_eur(co_ex)))
+            rows.append(("ДДС / VAT equivalent in EUR:", fmt_eur(co_tax)))
+        rows.append(("Равностойност / Equivalent in EUR:", fmt_eur(co_in)))
+
+        # Axelor stores no rate on the invoice; derive it from the two totals.
+        # Both sides must be non-zero, or the quotient is meaningless.
+        rate = None
+        for company_amt, invoice_amt in ((co_ex, ex_tax), (co_in, in_tax)):
+            if company_amt and invoice_amt:
+                rate = (company_amt / invoice_amt).quantize(
+                    Decimal("0.000001"), rounding=ROUND_HALF_UP
+                )
+                break
+        if rate is not None:
+            # Strip trailing zeros without Decimal.normalize(), which renders
+            # round rates in scientific notation (100 -> 1E+2).
+            rate_str = f"{rate:f}".rstrip("0").rstrip(".")
+            rows.append((
+                "Валутен курс / Exchange rate:",
+                f"1 {currency['code']} = {rate_str} {DEFAULT_CURRENCY_CODE}",
+            ))
+
+        equiv_rows_html = "".join(
+            f'    <tr>\n        <td class="label-col">{label}</td>\n'
+            f'        <td class="amount-col">{value}</td>\n    </tr>\n'
+            for label, value in rows
+        )
 
     # Tax display
     place_of_deal = zone.get("place_of_deal", "СОФИЯ / SOFIA\nБългария / Bulgaria").replace("\n", "<br>")
@@ -897,14 +946,14 @@ h1 {{
 
 <table class="totals">
     <tr>
-        <td class="label-col">Данъчна основа / Net Amount in Euro:</td>
+        <td class="label-col">Данъчна основа / Net Amount in {currency['label_en']}:</td>
         <td class="amount-col">{fmt_amount(ex_tax)}</td>
     </tr>
 {tax_rows_html}    <tr>
-        <td class="label-col">Сума за плащане / Total Amount in Euro:</td>
+        <td class="label-col">Сума за плащане / Total Amount in {currency['label_en']}:</td>
         <td class="amount-col">{fmt_amount(in_tax)}</td>
     </tr>
-</table>
+{equiv_rows_html}</table>
 
 <div class="words">
     <b>Словом:</b>&nbsp; {words}
