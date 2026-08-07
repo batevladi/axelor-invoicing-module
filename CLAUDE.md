@@ -14,6 +14,11 @@ Bulgarian bilingual invoice PDF generator for Axelor Open Suite. External tool t
 - Tax codes are mapped to legal text in `invoice_rules.json` → `tax_legal_basis` section
 - To add a new tax reason: add a line to `tax_legal_basis` — no code changes needed
 
+### Invoice Line Description — Optional Sub-Label
+- If an invoice line has a `description` field set in Axelor, it renders below the product name in smaller, lighter text (7.5pt, #777)
+- Used to distinguish entries that would otherwise look duplicated (e.g., "SCL - February 2026" vs "OHS - February 2026" under identical service names)
+- Lines without a description render exactly as before — no visual change
+
 ### Deal Description — Auto-Derived from Product Types
 - If invoice has a note field set, that takes priority
 - Otherwise, derived from product types on the invoice lines:
@@ -37,13 +42,35 @@ Customer VAT prefix determines formatting automatically via `invoice_rules.json`
 | **eu** | `AT/BE/DE/FR/...` | `ДДС / VAT 0%: 0` | No | СОФИЯ |
 | **non_eu** | `GB/US/...` or none | `ДДС / VAT: --` | Yes | СОФИЯ / SOFIA, България / Bulgaria |
 
+### Multi-Currency — Driven by the Axelor Invoice Currency
+- Symbol, totals labels ("Net Amount in GBP") and the Словом line all follow
+  `invoice.currency.code`; zone and currency are independent (Sea Containers is a GB
+  partner invoiced in EUR; Stallard is GB invoiced in GBP)
+- Bulgarian nouns, gender and symbols live in `invoice_rules.json` → `currencies`
+- **Axelor's `/fetch` ignores its `fields` list for nested relations** — `currency`
+  arrives as `{code, name, id}` with no `symbol`, so symbols come from `invoice_rules.json`
+- Foreign-currency invoices carry a `Равностойност / Equivalent in EUR` row plus a
+  derived exchange rate; base and VAT equivalents appear only when VAT != 0 (ЗДДС чл.114)
+- Every equivalent row is gated on its own amount, not on the block as a whole — Axelor
+  can leave the `company*Total` fields partially patched. A missing чл.114 row is
+  acceptable, a false `€0.00` one is not
+- Adding a currency is a JSON edit; an unlisted currency degrades to its ISO code
+
+### Tests
+- `invoice-generator/tests/` — pytest, 137 tests. Run with
+  `cd invoice-generator && python3 -m pytest tests -q`
+- `conftest.py` puts the module on `sys.path` so tests run from any directory
+- `TEST_INVOICES` fixtures `uk`/`eu`/`gb`/`bg` deliberately carry **no** `currency` key —
+  they are the EUR regression guard. Do not add one.
+
 ### Desktop App
 - **GTK4 + Adwaita GNOME app** for invoice generation
 - Server selector (production/local) with auto-switching of config and output folder
 - Invoice search/list from Axelor API with multi-select
 - Configurable PDF output folder (defaults from `.env.*` files, overridable via browse)
 - Auto-opens generated PDF in system viewer (Evince via `Gtk.show_uri`) after generation
-- Available from GNOME app launcher ("Axelor Invoice Generator") and CLI (`invoice-app`)
+- Launched from GNOME ("Axelor Invoice Generator"); the .desktop entry runs
+  `/opt/axelor/invoice-generator/invoice_app.py`, a symlink to this project directory
 - **Important:** Desktop app runs code in memory — must be restarted after code changes
 
 ### Stamp/Signature
@@ -63,7 +90,7 @@ Axelor ERP (Docker)          Invoice Generator
                               ┌─────┴─────┐
                               │           │
                          CLI tool    GTK4 Desktop App
-                        gen-invoice   invoice_app.py
+                    generate_invoice  invoice_app.py
                               │           │
                               ▼           ▼
                          PDF Invoice  PDF + Preview
@@ -109,7 +136,11 @@ Axelor ERP (Docker)          Invoice Generator
 
 ```
 invoice-generator/
-├── generate_invoice.py          # Core script — API fetch + PDF render
+├── generate_invoice.py          # Axelor client, fetch, HTML/PDF render, CLI
+├── rules.py                     # Paths + invoice_rules.json loader
+├── currency.py                  # Currency resolution + ЗДДС чл.114 equivalent policy
+├── bg_words.py                  # Bulgarian number-to-words (standalone, no I/O)
+├── fixtures.py                  # Offline TEST_INVOICES for --test
 ├── invoice_app.py               # GTK4 GNOME desktop app
 ├── invoice_rules.json           # Tax zone rules + tax legal basis mapping
 ├── .env.production              # Production: URL, credentials, output folder
@@ -123,14 +154,15 @@ invoice-generator/
 
 ```bash
 # --- CLI ---
-gen-invoice --invoice-id 1                     # From production (default)
-gen-invoice --invoice-id 1 --server local      # From local Axelor
-gen-invoice --invoice-id 1 -o ~/inv.pdf        # Custom output
-gen-invoice --all-tests                        # All 4 test variants (uk/eu/gb/bg)
-gen-invoice --test --variant bg                # Single test (domestic 20%)
+# NOTE: there are no /usr/local/bin symlinks for these — run them directly.
+python3 generate_invoice.py --invoice-id 1                 # From production (default)
+python3 generate_invoice.py --invoice-id 1 --server local  # From local Axelor
+python3 generate_invoice.py --invoice-id 1 -o ~/inv.pdf    # Custom output
+python3 generate_invoice.py --all-tests                    # All 5 variants
+python3 generate_invoice.py --test --variant gbp           # Single test (GBP export)
 
 # --- Desktop App ---
-invoice-app                                    # Launch from terminal
+python3 invoice_app.py                         # Launch from terminal
 # Or search "Axelor Invoice Generator" in GNOME Activities
 ```
 
@@ -152,6 +184,21 @@ Configured in `.env.*` files:
 - **Decimal types from API:** Axelor returns numbers as strings — must convert with `Decimal(str(value))`
 - **`description_default` in zone rules:** Was a leftover fallback that overrode product-type detection — removed in favour of dynamic detection
 - **Symlink SCRIPT_DIR:** `os.path.abspath(__file__)` doesn't resolve symlinks — use `os.path.realpath(__file__)` when script is symlinked from `/usr/local/bin/`
+- **`originDate` null on invoices:** Same null-safety issue as `partnerTaxNbr` — Axelor returns `None` not absent. Use `inv.get("originDate") or invoice_date` pattern. Falls back to invoice date.
+- **`amount_in_words_bg` crashed at >= 1,000,000:** `_three_digits(1000)` indexed
+  `hundreds[10]`. Fixed by proper милион/милиард scale groups
+- **Bulgarian gender agreement:** only 1 and 2 inflect — masculine милион, feminine
+  хиляда, and the final group takes the currency's gender ("два паунда" but "две Евро",
+  "двадесет и една хиляди")
+- **Negative totals:** `_int_to_words_bg` rejects them; `amount_in_words_bg` renders the
+  magnitude with a "минус" prefix so a credit note cannot abort PDF generation
+- **The `и` conjunction:** one `и` before the last atom of each group, plus one before a
+  single-word final group. The old code only handled a final units digit, so "сто
+  осемдесет" should have been "сто и осемдесет". Note `хиляда седемдесет и осем` was
+  already correct — do not add a second `и`
+- **Invoice 32 fetch throws `OptimisticLockException` on production:** pre-existing and
+  record-specific; reproduces on the pre-change code too. Other invoices fetch fine
+- **Date format from Axelor:** API returns `YYYY-MM-DD` but Bulgarian standard is `DD.MM.YYYY` — `format_date_bg()` converts all dates (invoice date + fiscal date) to Bulgarian format
 
 ## EU/Bulgarian Compliance Notes
 

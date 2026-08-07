@@ -109,7 +109,7 @@ class InvoiceWindow(Adw.ApplicationWindow):
         self.filter_checks = {}
         filter_states = [
             ("Draft", False),
-            ("Validated", True),
+            ("Validated", False),
             ("Ventilated", True),
             ("Paid", False),
             ("Cancelled", False),
@@ -306,6 +306,11 @@ class InvoiceWindow(Adw.ApplicationWindow):
     def _refresh_invoices(self):
         """Fetch invoices applying both search query and state filters."""
         domain_parts = []
+
+        # Customer invoices only — exclude supplier (purchase) invoices.
+        # operationTypeSelect: 1=supplier purchase, 2=supplier refund,
+        # 3=customer sale, 4=customer refund. Keep the customer side (3, 4).
+        domain_parts.append("self.operationTypeSelect IN (3, 4)")
 
         # State filter
         status_domain = self._build_status_domain()

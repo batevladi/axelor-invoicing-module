@@ -9,16 +9,18 @@ import argparse
 import base64
 import json
 import os
-import sys
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 
 import requests
 from weasyprint import HTML
 
-# --- Configuration ---
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-RULES_FILE = os.path.join(SCRIPT_DIR, "invoice_rules.json")
-STAMP_FILE = os.path.join(SCRIPT_DIR, "assets", "stamp_signature.png")
+from bg_words import amount_in_words_bg
+from rules import SCRIPT_DIR, STAMP_FILE, load_rules
+from fixtures import TEST_INVOICES, generate_test_invoice
+from currency import (
+    DEFAULT_CURRENCY_CODE, eur_equivalent_rows, resolve_currency,
+)
+
 
 
 def load_env_file(server):
@@ -41,10 +43,6 @@ def get_config():
         "output_dir": os.environ.get("INVOICE_OUTPUT_DIR", "/tmp/invoices"),
     }
 
-
-def load_rules():
-    with open(RULES_FILE) as f:
-        return json.load(f)
 
 
 def detect_tax_zone(customer_vat, rules):
@@ -118,6 +116,7 @@ def fetch_invoice_data(client, invoice_id):
         [
             "invoiceId", "invoiceDate", "dueDate", "originDate",
             "exTaxTotal", "taxTotal", "inTaxTotal",
+            "companyExTaxTotal", "companyTaxTotal", "companyInTaxTotal",
             "partner", "partner.fullName", "partner.name",
             "partner.taxNbr", "partner.registrationCode",
             "partner.fixedPhone", "partner.mainAddress",
@@ -318,68 +317,6 @@ def fetch_invoice_data(client, invoice_id):
     }
 
 
-def amount_in_words_bg(amount):
-    """Convert amount to Bulgarian words (simplified)."""
-    units = ["", "едно", "две", "три", "четири", "пет", "шест", "седем", "осем", "девет"]
-    teens = ["десет", "единадесет", "дванадесет", "тринадесет", "четиринадесет",
-             "петнадесет", "шестнадесет", "седемнадесет", "осемнадесет", "деветнадесет"]
-    tens = ["", "десет", "двадесет", "тридесет", "четиридесет", "петдесет",
-            "шестдесет", "седемдесет", "осемдесет", "деветдесет"]
-    hundreds = ["", "сто", "двеста", "триста", "четиристотин", "петстотин",
-                "шестстотин", "седемстотин", "осемстотин", "деветстотин"]
-
-    def _three_digits(n):
-        if n == 0:
-            return ""
-        parts = []
-        h = n // 100
-        remainder = n % 100
-        if h > 0:
-            parts.append(hundreds[h])
-        if remainder >= 20:
-            t = remainder // 10
-            u = remainder % 10
-            if u > 0:
-                parts.append(tens[t] + " и " + units[u])
-            else:
-                parts.append(tens[t])
-        elif remainder >= 10:
-            parts.append(teens[remainder - 10])
-        elif remainder > 0:
-            if parts:
-                parts.append("и " + units[remainder])
-            else:
-                parts.append(units[remainder])
-        return " ".join(parts)
-
-    amt = Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    integer_part = int(amt)
-    cents = int((amt - integer_part) * 100)
-
-    if integer_part == 0:
-        words = "нула"
-    else:
-        groups = []
-        remaining = integer_part
-        thousands = remaining // 1000
-        ones = remaining % 1000
-
-        if thousands > 0:
-            if thousands == 1:
-                groups.append("хиляда")
-            elif thousands < 20:
-                groups.append(_three_digits(thousands) + " хиляди")
-            else:
-                groups.append(_three_digits(thousands) + " хиляди")
-
-        if ones > 0:
-            groups.append(_three_digits(ones))
-
-        words = " ".join(groups)
-
-    return f"{words} Евро и {cents} ст"
-
-
 def load_stamp_b64():
     """Load stamp image as base64 data URI."""
     if os.path.exists(STAMP_FILE):
@@ -405,23 +342,39 @@ def render_invoice_html(data, rules=None):
     stamp_b64 = load_stamp_b64()
 
     invoice_number = inv.get("invoiceId", "")
-    invoice_date = inv.get("invoiceDate", "")
-    origin_date = inv.get("originDate", invoice_date)
+    invoice_date_raw = inv.get("invoiceDate", "")
+    origin_date_raw = inv.get("originDate") or invoice_date_raw
+
+    def format_date_bg(date_str):
+        """Format YYYY-MM-DD to DD.MM.YYYY (Bulgarian standard)."""
+        if not date_str:
+            return ""
+        parts = date_str.split("-")
+        if len(parts) == 3:
+            return f"{parts[2]}.{parts[1]}.{parts[0]}"
+        return date_str
+
+    invoice_date = format_date_bg(invoice_date_raw)
+    origin_date = format_date_bg(origin_date_raw)
 
     # Detect tax zone from customer VAT
     cust_vat_raw = inv.get("partnerTaxNbr") or partner.get("taxNbr") or ""
     if rules is None:
         rules = load_rules()
     zone = detect_tax_zone(cust_vat_raw, rules)
-    show_symbol = zone.get("show_currency_symbol", True)
-    currency_symbol = "€" if show_symbol else ""
+    currency = resolve_currency(data, rules)
+    is_eur = currency["code"] == DEFAULT_CURRENCY_CODE
+    # The EU zone prints bare numbers for EUR. A foreign currency always shows
+    # its symbol — an unlabelled foreign amount is the bug this fixes.
+    show_symbol = zone.get("show_currency_symbol", True) or not is_eur
+    currency_symbol = currency["symbol"] if show_symbol else ""
 
     # Customer info
     cust_name = partner.get("name") or partner.get("simpleFullName") or partner.get("fullName", "")
     cust_vat = inv.get("partnerTaxNbr") or partner.get("taxNbr") or ""
     cust_reg = partner.get("registrationCode") or ""
     cust_city = partner_addr.get("city", {}).get("fullName", "") if isinstance(partner_addr.get("city"), dict) else partner_addr.get("city", "")
-    cust_address = inv.get("addressStr", partner_addr.get("fullName", ""))
+    cust_address = inv.get("addressStr") or partner_addr.get("fullName", "")
     # Format customer contact as "FirstName LastName"
     if contact:
         first = contact.get("firstName") or ""
@@ -450,7 +403,7 @@ def render_invoice_html(data, rules=None):
     in_tax = Decimal(str(inv.get("inTaxTotal", 0)))
 
     # Amount in words
-    words = amount_in_words_bg(in_tax)
+    words = amount_in_words_bg(in_tax, currency)
 
     # Payment info
     payment_mode = inv.get("paymentMode", {})
@@ -473,12 +426,27 @@ def render_invoice_html(data, rules=None):
     specific_notes = inv.get("specificNotes", "") or ""
 
     def fmt_amount(val):
-        """Format amount with or without currency symbol per zone."""
+        """Format an amount in the invoice currency.
+
+        The symbol is suppressed only for EUR in the EU zone; a foreign
+        currency always shows its symbol.
+        """
         d = Decimal(str(val))
         if show_symbol:
             return f"{currency_symbol}{d:,.2f}"
         else:
             return f"{d:,.0f}" if d == d.to_integral_value() else f"{d:,.2f}"
+
+    def fmt_eur(val):
+        """Format an amount in the company's accounting currency."""
+        eur = (rules.get("currencies") or {}).get(DEFAULT_CURRENCY_CODE) or {}
+        return f"{eur.get('symbol', '€')}{Decimal(str(val)):,.2f}"
+
+    equiv_rows_html = "".join(
+        f'    <tr>\n        <td class="label-col">{label}</td>\n'
+        f'        <td class="amount-col">{fmt_eur(value) if isinstance(value, Decimal) else value}</td>\n    </tr>\n'
+        for label, value in eur_equivalent_rows(inv, currency, ex_tax, tax, in_tax)
+    )
 
     # Tax display
     place_of_deal = zone.get("place_of_deal", "СОФИЯ / SOFIA\nБългария / Bulgaria").replace("\n", "<br>")
@@ -553,13 +521,17 @@ def render_invoice_html(data, rules=None):
     lines_html = ""
     for i, line in enumerate(lines, 1):
         name = line.get("productName") or line.get("name") or ""
+        desc = (line.get("description") or "").strip()
         qty = Decimal(str(line.get("qty", 0)))
         price = Decimal(str(line.get("price", 0)))
         total = Decimal(str(line.get("exTaxTotal", 0)))
+        name_cell = name
+        if desc:
+            name_cell += f'<br><span class="line-desc">{desc}</span>'
         lines_html += f"""
         <tr>
             <td class="center">{i}</td>
-            <td>{name}</td>
+            <td>{name_cell}</td>
             <td class="center">{int(qty) if qty == qty.to_integral_value() else qty}</td>
             <td class="right">{fmt_amount(price)}</td>
             <td class="right">{fmt_amount(total)}</td>
@@ -659,6 +631,10 @@ h1 {{
 }}
 .items .center {{ text-align: center; }}
 .items .right {{ text-align: right; }}
+.line-desc {{
+    font-size: 7.5pt;
+    color: #777;
+}}
 
 /* Totals */
 .totals {{
@@ -807,14 +783,14 @@ h1 {{
 
 <table class="totals">
     <tr>
-        <td class="label-col">Данъчна основа / Net Amount in Euro:</td>
+        <td class="label-col">Данъчна основа / Net Amount in {currency['label_en']}:</td>
         <td class="amount-col">{fmt_amount(ex_tax)}</td>
     </tr>
 {tax_rows_html}    <tr>
-        <td class="label-col">Сума за плащане / Total Amount in Euro:</td>
+        <td class="label-col">Сума за плащане / Total Amount in {currency['label_en']}:</td>
         <td class="amount-col">{fmt_amount(in_tax)}</td>
     </tr>
-</table>
+{equiv_rows_html}</table>
 
 <div class="words">
     <b>Словом:</b>&nbsp; {words}
@@ -862,188 +838,6 @@ h1 {{
 </body>
 </html>"""
     return html
-
-
-TEST_INVOICES = {
-    "uk": {
-        "invoice": {
-            "invoiceId": "0000000380",
-            "invoiceDate": "10.02.2026",
-            "originDate": "10.02.2026",
-            "exTaxTotal": "4753.11",
-            "taxTotal": "0",
-            "inTaxTotal": "4753.11",
-            "partnerTaxNbr": "382837127",
-            "addressStr": "Longmoor Road",
-            "note": "",
-            "paymentMode": {"name": "По сметка / By Bank Transfer EFT"},
-            "paymentCondition": {"name": "При получаване"},
-        },
-        "partner": {
-            "fullName": "Old Thorns Golf Hotel & Country Estate Ltd",
-            "taxNbr": "382837127",
-            "registrationCode": "REG EN&WE #1781016",
-            "_address": {"fullName": "Longmoor Road", "city": "Liphook GU30 7PE, UK"},
-        },
-        "contact": {"fullName": "Cathal Lynch"},
-        "company": {
-            "name": "BEEHIVE HOSPITALITY LTD",
-            "_partner": {
-                "fullName": "Vladimir Martinov",
-                "taxNbr": "BG202984336",
-                "registrationCode": "202984336",
-                "fixedPhone": "+359 2 439 1563",
-            },
-            "_address": {"fullName": "3A Zhivopisna Str", "city": "Sofia - Bulgaria"},
-        },
-        "bank": {
-            "iban": "BG91PRCB92301447324310",
-            "_bank": {"fullName": "Pro-credit Bank Bulgaria", "code": "PRCBBGSF"},
-        },
-        "lines": [
-            {"sequence": 1, "productName": "Direct Guest Consulting Services (Jan'26)Res", "qty": 433, "price": "7.00", "exTaxTotal": "3031.00", "_taxCodes": ["BG_SALES_EXPORT"], "_taxRates": [0], "_productType": "service"},
-            {"sequence": 2, "productName": "Direct Guest Consulting Services (Jan'26) Tel", "qty": 1019, "price": "1.69", "exTaxTotal": "1722.11", "_taxCodes": ["BG_SALES_EXPORT"], "_taxRates": [0], "_productType": "service"},
-        ],
-        "tax_breakdown": [{"tax_code": "BG_SALES_EXPORT", "rate": "0", "base": "4753.11", "tax_amount": "0", "total": "4753.11"}],
-    },
-    "eu": {
-        "invoice": {
-            "invoiceId": "0000000385",
-            "invoiceDate": "02.03.2026",
-            "originDate": "02.03.2026",
-            "exTaxTotal": "17721",
-            "taxTotal": "0",
-            "inTaxTotal": "17721",
-            "partnerTaxNbr": "BE0894232508",
-            "addressStr": "Rue Capouillet 50, Boite 28",
-            "note": "",
-            "paymentMode": {"name": "По сметка"},
-            "paymentCondition": {"name": "При получаване / Due upon receipt"},
-        },
-        "partner": {
-            "fullName": "Everland SPRL",
-            "taxNbr": "BE0894232508",
-            "registrationCode": "",
-            "_address": {"fullName": "Rue Capouillet 50, Boite 28", "city": "Brussels - Belgium"},
-        },
-        "contact": {"fullName": "Avi Haim"},
-        "company": {
-            "name": "BEEHIVE HOSPITALITY LTD",
-            "_partner": {
-                "fullName": "Julieta Brandao",
-                "taxNbr": "BG202984336",
-                "registrationCode": "202984336",
-                "fixedPhone": "+359 2 439 1563",
-            },
-            "_address": {"fullName": "3A Jivopisna Str", "city": "Sofia - Bulgaria"},
-        },
-        "bank": {
-            "iban": "BG91PRCB92301447324310",
-            "_bank": {"fullName": "Pro-credit Bank Bulgaria", "code": "PRCBBGSF"},
-        },
-        "lines": [
-            {"sequence": 1, "productName": "Consulting services \u2013 Mar 2026", "qty": 1, "price": "15141", "exTaxTotal": "15141", "_taxCodes": ["BG_SALES_EU"], "_taxRates": [0], "_productType": "service"},
-            {"sequence": 2, "productName": "Fleur de Ville Package \u2013 Feb 2026", "qty": 1, "price": "2400", "exTaxTotal": "2400", "_taxCodes": ["BG_SALES_EU"], "_taxRates": [0], "_productType": "service"},
-            {"sequence": 3, "productName": "Additional coverage \u2013 Feb 2026", "qty": 1, "price": "180", "exTaxTotal": "180", "_taxCodes": ["BG_SALES_EU"], "_taxRates": [0], "_productType": "service"},
-        ],
-        "tax_breakdown": [{"tax_code": "BG_SALES_EU", "rate": "0", "base": "17721", "tax_amount": "0", "total": "17721"}],
-    },
-    "gb": {
-        "invoice": {
-            "invoiceId": "0000000384",
-            "invoiceDate": "02.03.2026",
-            "originDate": "02.03.2026",
-            "exTaxTotal": "4196.27",
-            "taxTotal": "0",
-            "inTaxTotal": "4196.27",
-            "partnerTaxNbr": "GB168460290",
-            "addressStr": "7th Floor, 2 Portman Street,",
-            "note": "",
-            "paymentMode": {"name": "По сметка / By Bank Transfer EFT"},
-            "paymentCondition": {"name": "При получаване"},
-        },
-        "partner": {
-            "fullName": "Sea Containers Hotel Limited",
-            "taxNbr": "GB168460290",
-            "registrationCode": "REG EN&WE # 07753407",
-            "_address": {"fullName": "7th Floor, 2 Portman Street,", "city": "London W1H 6DU"},
-        },
-        "contact": {"fullName": "PJ Kenny"},
-        "company": {
-            "name": "BEEHIVE HOSPITALITY LTD",
-            "_partner": {
-                "fullName": "Vladimir Martinov",
-                "taxNbr": "BG202984336",
-                "registrationCode": "202984336",
-                "fixedPhone": "+359 2 439 1563",
-            },
-            "_address": {"fullName": "3A Zhivopisna Str", "city": "Sofia - Bulgaria"},
-        },
-        "bank": {
-            "iban": "BG91PRCB92301447324310",
-            "_bank": {"fullName": "Pro-credit Bank Bulgaria", "code": "PRCBBGSF"},
-        },
-        "lines": [
-            {"sequence": 1, "productName": "Direct Guest Services SCL (Feb'26) Res", "qty": 89, "price": "7.90", "exTaxTotal": "703.10", "_taxCodes": ["BG_SALES_EXPORT"], "_taxRates": [0], "_productType": "service"},
-            {"sequence": 2, "productName": "Direct Guest Services SCL (Feb'26) Tel", "qty": 1172, "price": "1.69", "exTaxTotal": "1980.68", "_taxCodes": ["BG_SALES_EXPORT"], "_taxRates": [0], "_productType": "service"},
-            {"sequence": 3, "productName": "Direct Guest Services OHS (Feb'26) Res", "qty": 80, "price": "7.90", "exTaxTotal": "632.00", "_taxCodes": ["BG_SALES_EXPORT"], "_taxRates": [0], "_productType": "service"},
-            {"sequence": 4, "productName": "Direct Guest Services OHS (Feb'26) Tel", "qty": 521, "price": "1.69", "exTaxTotal": "880.49", "_taxCodes": ["BG_SALES_EXPORT"], "_taxRates": [0], "_productType": "service"},
-        ],
-        "tax_breakdown": [{"tax_code": "BG_SALES_EXPORT", "rate": "0", "base": "4196.27", "tax_amount": "0", "total": "4196.27"}],
-    },
-    "bg": {
-        "invoice": {
-            "invoiceId": "0000000390",
-            "invoiceDate": "15.03.2026",
-            "originDate": "15.03.2026",
-            "exTaxTotal": "5000.00",
-            "taxTotal": "1000.00",
-            "inTaxTotal": "6000.00",
-            "partnerTaxNbr": "BG123456789",
-            "addressStr": "бул. Витоша 100",
-            "note": "Консултатска дейност",
-            "paymentMode": {"name": "По сметка"},
-            "paymentCondition": {"name": "30 дни"},
-        },
-        "partner": {
-            "fullName": "Тест Клиент ЕООД",
-            "name": "Тест Клиент ЕООД",
-            "taxNbr": "BG123456789",
-            "registrationCode": "123456789",
-            "_address": {"fullName": "бул. Витоша 100", "city": "София"},
-        },
-        "contact": {"fullName": "Иван Иванов", "name": "Иванов", "firstName": "Иван"},
-        "company": {
-            "name": "Бихайв Хоспиталити ООД // Beehive Hospitality LTD",
-            "_partner": {
-                "fullName": "Beehive Hospitality LTD",
-                "name": "Beehive Hospitality LTD",
-                "taxNbr": "BG202984336",
-                "registrationCode": "202984336",
-                "fixedPhone": "+359 2 439 1563",
-            },
-            "_address": {"fullName": "3A Zhivopisna Str", "city": "Sofia - Bulgaria"},
-            "_key_contact": "Vladimir Martinov",
-        },
-        "bank": {
-            "iban": "BG91PRCB92301447324310",
-            "_bank": {"fullName": "Pro-credit Bank Bulgaria", "code": "PRCBBGSF"},
-        },
-        "lines": [
-            {"sequence": 1, "productName": "Consulting services \u2013 Mar 2026", "qty": 1, "price": "3000.00", "exTaxTotal": "3000.00", "_taxCodes": ["BG_SALES_20P"], "_taxRates": [20], "_productType": "service"},
-            {"sequence": 2, "productName": "Software development \u2013 Mar 2026", "qty": 1, "price": "2000.00", "exTaxTotal": "2000.00", "_taxCodes": ["BG_SALES_20P"], "_taxRates": [20], "_productType": "service"},
-        ],
-        "tax_breakdown": [{"tax_code": "BG_SALES_20P", "rate": "20", "base": "5000.00", "tax_amount": "1000.00", "total": "6000.00"}],
-    },
-}
-
-
-def generate_test_invoice(variant="uk"):
-    """Generate a test invoice without Axelor for template verification."""
-    if variant not in TEST_INVOICES:
-        print(f"Unknown variant '{variant}'. Available: {', '.join(TEST_INVOICES.keys())}")
-        sys.exit(1)
-    return TEST_INVOICES[variant]
 
 
 def main():
