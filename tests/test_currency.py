@@ -1,6 +1,7 @@
-import generate_invoice as g
+import currency as g
+from rules import load_rules
 
-RULES = g.load_rules()
+RULES = load_rules()
 
 
 def test_defaults_to_eur_when_invoice_has_no_currency():

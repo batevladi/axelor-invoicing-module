@@ -57,7 +57,7 @@ Customer VAT prefix determines formatting automatically via `invoice_rules.json`
 - Adding a currency is a JSON edit; an unlisted currency degrades to its ISO code
 
 ### Tests
-- `invoice-generator/tests/` — pytest, 124 tests. Run with
+- `invoice-generator/tests/` — pytest, 137 tests. Run with
   `cd invoice-generator && python3 -m pytest tests -q`
 - `conftest.py` puts the module on `sys.path` so tests run from any directory
 - `TEST_INVOICES` fixtures `uk`/`eu`/`gb`/`bg` deliberately carry **no** `currency` key —
@@ -69,7 +69,8 @@ Customer VAT prefix determines formatting automatically via `invoice_rules.json`
 - Invoice search/list from Axelor API with multi-select
 - Configurable PDF output folder (defaults from `.env.*` files, overridable via browse)
 - Auto-opens generated PDF in system viewer (Evince via `Gtk.show_uri`) after generation
-- Available from GNOME app launcher ("Axelor Invoice Generator") and CLI (`invoice-app`)
+- Launched from GNOME ("Axelor Invoice Generator"); the .desktop entry runs
+  `/opt/axelor/invoice-generator/invoice_app.py`, a symlink to this project directory
 - **Important:** Desktop app runs code in memory — must be restarted after code changes
 
 ### Stamp/Signature
@@ -89,7 +90,7 @@ Axelor ERP (Docker)          Invoice Generator
                               ┌─────┴─────┐
                               │           │
                          CLI tool    GTK4 Desktop App
-                        gen-invoice   invoice_app.py
+                    generate_invoice  invoice_app.py
                               │           │
                               ▼           ▼
                          PDF Invoice  PDF + Preview
@@ -135,7 +136,11 @@ Axelor ERP (Docker)          Invoice Generator
 
 ```
 invoice-generator/
-├── generate_invoice.py          # Core script — API fetch + PDF render
+├── generate_invoice.py          # Axelor client, fetch, HTML/PDF render, CLI
+├── rules.py                     # Paths + invoice_rules.json loader
+├── currency.py                  # Currency resolution + ЗДДС чл.114 equivalent policy
+├── bg_words.py                  # Bulgarian number-to-words (standalone, no I/O)
+├── fixtures.py                  # Offline TEST_INVOICES for --test
 ├── invoice_app.py               # GTK4 GNOME desktop app
 ├── invoice_rules.json           # Tax zone rules + tax legal basis mapping
 ├── .env.production              # Production: URL, credentials, output folder
@@ -149,14 +154,15 @@ invoice-generator/
 
 ```bash
 # --- CLI ---
-gen-invoice --invoice-id 1                     # From production (default)
-gen-invoice --invoice-id 1 --server local      # From local Axelor
-gen-invoice --invoice-id 1 -o ~/inv.pdf        # Custom output
-gen-invoice --all-tests                        # All 4 test variants (uk/eu/gb/bg)
-gen-invoice --test --variant bg                # Single test (domestic 20%)
+# NOTE: there are no /usr/local/bin symlinks for these — run them directly.
+python3 generate_invoice.py --invoice-id 1                 # From production (default)
+python3 generate_invoice.py --invoice-id 1 --server local  # From local Axelor
+python3 generate_invoice.py --invoice-id 1 -o ~/inv.pdf    # Custom output
+python3 generate_invoice.py --all-tests                    # All 5 variants
+python3 generate_invoice.py --test --variant gbp           # Single test (GBP export)
 
 # --- Desktop App ---
-invoice-app                                    # Launch from terminal
+python3 invoice_app.py                         # Launch from terminal
 # Or search "Axelor Invoice Generator" in GNOME Activities
 ```
 

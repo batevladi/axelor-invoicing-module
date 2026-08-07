@@ -1,4 +1,6 @@
-import generate_invoice as g
+import bg_words as g
+from currency import resolve_currency
+from rules import load_rules
 
 
 def test_module_imports_and_exposes_words_function():
@@ -77,7 +79,7 @@ def test_int_to_words_rejects_out_of_range():
 
 
 def _cur(code):
-    return g.resolve_currency({"invoice": {"currency": {"code": code}}}, g.load_rules())
+    return resolve_currency({"invoice": {"currency": {"code": code}}}, load_rules())
 
 
 @pytest.mark.parametrize("amount,code,expected", [
@@ -168,6 +170,6 @@ def test_negative_amounts_render_with_minus_instead_of_crashing():
 
 @pytest.mark.parametrize("code", [" EUR ", "eur", "  gbp"])
 def test_currency_code_is_normalised(code):
-    c = g.resolve_currency({"invoice": {"currency": {"code": code}}}, g.load_rules())
+    c = resolve_currency({"invoice": {"currency": {"code": code}}}, load_rules())
     assert c["code"] == code.strip().upper()
     assert c["symbol"] in ("€", "£")
