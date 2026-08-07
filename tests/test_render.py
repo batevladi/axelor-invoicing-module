@@ -127,3 +127,12 @@ def test_eu_zone_does_not_suppress_a_foreign_symbol():
     data["invoice"]["currency"] = {"code": "GBP"}
     html = g.render_invoice_html(data, RULES)
     assert "£" in html
+
+
+def test_gbp_fixture_renders_end_to_end():
+    html = g.render_invoice_html(g.generate_test_invoice("gbp"), RULES)
+    assert "£40,833.33" in html
+    assert "Total Amount in GBP:" in html
+    assert "четиридесет хиляди осемстотин тридесет и три паунда и 33 пенса" in html
+    assert "€47,636.16" in html
+    assert "1 GBP = 1.1666 EUR" in html
