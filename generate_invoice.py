@@ -433,7 +433,7 @@ def render_invoice_html(data, rules=None):
     cust_vat = inv.get("partnerTaxNbr") or partner.get("taxNbr") or ""
     cust_reg = partner.get("registrationCode") or ""
     cust_city = partner_addr.get("city", {}).get("fullName", "") if isinstance(partner_addr.get("city"), dict) else partner_addr.get("city", "")
-    cust_address = inv.get("addressStr", partner_addr.get("fullName", ""))
+    cust_address = inv.get("addressStr") or partner_addr.get("fullName", "")
     # Format customer contact as "FirstName LastName"
     if contact:
         first = contact.get("firstName") or ""
