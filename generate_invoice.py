@@ -80,7 +80,7 @@ def resolve_currency(data, rules):
     listed there degrades to the ISO code, which is readable and never wrong.
     """
     cur = (data.get("invoice") or {}).get("currency") or {}
-    code = (cur.get("code") or DEFAULT_CURRENCY_CODE).upper()
+    code = (cur.get("code") or DEFAULT_CURRENCY_CODE).strip().upper() or DEFAULT_CURRENCY_CODE
     defined = (rules.get("currencies") or {}).get(code) or {}
     return {
         "code": code,
@@ -408,6 +408,9 @@ def _int_to_words_bg(n, gender):
     if n == 0:
         return "нула"
 
+    # Each entry is (rendered text, number of atoms in its numeral). The atom
+    # count decides whether the final part needs a connecting 'и': a compound
+    # part such as "седемдесет и осем хиляди" already carries one.
     parts = []
     remaining = n
     for divisor, scale_gender, one, many in _SCALES:
@@ -415,23 +418,28 @@ def _int_to_words_bg(n, gender):
         if not count:
             continue
         if divisor == 10 ** 3 and count == 1:
-            parts.append(one)  # "хиляда", never "една хиляда"
+            parts.append((one, 1))  # "хиляда", never "една хиляда"
         elif count == 1:
-            parts.append(f"{_UNITS[scale_gender][1]} {one}")  # "един милион"
+            parts.append((f"{_UNITS[scale_gender][1]} {one}", 1))  # "един милион"
         else:
             # милион/милиард follow the same singular rule as the currency noun
             # ("двадесет и един милион"); хиляда keeps the plural
             # ("двадесет и една хиляди").
             noun = one if (divisor != 10 ** 3 and _is_singular(count)) else many
-            parts.append(f"{_join_atoms(_atoms(count, scale_gender))} {noun}")
+            atoms = _atoms(count, scale_gender)
+            parts.append((f"{_join_atoms(atoms)} {noun}", len(atoms)))
 
     if remaining:
         final = _atoms(remaining, gender)
-        # A single-word final group takes 'и'; a compound one already has its own.
-        prefix = "и " if parts and len(final) == 1 else ""
-        parts.append(prefix + _join_atoms(final))
+        parts.append((_join_atoms(final), len(final)))
 
-    return " ".join(parts)
+    # Exactly one 'и' before the last component, when that component is a
+    # single atom — "три хиляди и едно", "един милион и хиляда".
+    text, atom_count = parts[-1]
+    if len(parts) > 1 and atom_count == 1:
+        parts[-1] = ("и " + text, atom_count)
+
+    return " ".join(text for text, _ in parts)
 
 
 def amount_in_words_bg(amount, currency=None):
@@ -440,10 +448,14 @@ def amount_in_words_bg(amount, currency=None):
         currency = resolve_currency({"invoice": {}}, load_rules())
 
     amt = Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    # Credit notes can carry a negative total; render the magnitude with a
+    # "минус" prefix rather than letting _int_to_words_bg raise.
+    sign = "минус " if amt < 0 else ""
+    amt = abs(amt)
     integer_part = int(amt)
     cents = int((amt - integer_part) * 100)
 
-    words = _int_to_words_bg(integer_part, currency["gender"])
+    words = sign + _int_to_words_bg(integer_part, currency["gender"])
     major = currency["major_one"] if _is_singular(integer_part) else currency["major_many"]
     minor = currency["minor_one"] if _is_singular(cents) else currency["minor_many"]
 
@@ -560,7 +572,11 @@ def render_invoice_html(data, rules=None):
     specific_notes = inv.get("specificNotes", "") or ""
 
     def fmt_amount(val):
-        """Format amount with or without currency symbol per zone."""
+        """Format an amount in the invoice currency.
+
+        The symbol is suppressed only for EUR in the EU zone; a foreign
+        currency always shows its symbol.
+        """
         d = Decimal(str(val))
         if show_symbol:
             return f"{currency_symbol}{d:,.2f}"
@@ -578,11 +594,12 @@ def render_invoice_html(data, rules=None):
     co_tax = Decimal(str(inv.get("companyTaxTotal") or 0))
     co_in = Decimal(str(inv.get("companyInTaxTotal") or 0))
     # Axelor's validate step zeroes the company amounts until they are re-patched
-    # (see bg-coa/README.md). A missing equivalent is acceptable; a false €0.00 on
-    # a чл.114 row is not — so render nothing unless a company amount is present.
-    if not is_eur and (co_in or co_ex):
+    # (see bg-coa/README.md), and it can leave them partially patched. A missing
+    # equivalent is acceptable; a false €0.00 on a чл.114 row is not — so every
+    # row is gated on its own amount, not on the block as a whole.
+    if not is_eur and co_in:
         rows = []
-        if tax != 0:
+        if tax != 0 and co_ex and co_tax:
             rows.append(("Данъчна основа / Net equivalent in EUR:", fmt_eur(co_ex)))
             rows.append(("ДДС / VAT equivalent in EUR:", fmt_eur(co_tax)))
         rows.append(("Равностойност / Equivalent in EUR:", fmt_eur(co_in)))

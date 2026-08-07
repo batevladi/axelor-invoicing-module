@@ -136,3 +136,27 @@ def test_gbp_fixture_renders_end_to_end():
     assert "четиридесет хиляди осемстотин тридесет и три паунда и 33 пенса" in html
     assert "€47,636.16" in html
     assert "1 GBP = 1.1666 EUR" in html
+
+
+@pytest.mark.parametrize("field", ["companyInTaxTotal", "companyExTaxTotal"])
+@pytest.mark.parametrize("empty", [None, "0"])
+def test_partial_patch_never_prints_a_false_zero_equivalent(field, empty):
+    # Only one company total patched: show nothing rather than a wrong чл.114 row.
+    data = _gbp_data()
+    data["invoice"][field] = empty
+    html = g.render_invoice_html(data, RULES)
+    assert "€0.00" not in html
+
+
+def test_vat_equivalent_row_is_skipped_when_its_own_amount_is_unset():
+    data = _gbp_data()
+    data["invoice"].update({
+        "exTaxTotal": "1000.00", "taxTotal": "200.00", "inTaxTotal": "1200.00",
+        "companyExTaxTotal": "1166.60", "companyTaxTotal": None,
+        "companyInTaxTotal": "1399.92",
+    })
+    html = g.render_invoice_html(data, RULES)
+    assert "€0.00" not in html
+    assert "VAT equivalent in EUR" not in html
+    # The total equivalent is still available and must still render.
+    assert "€1,399.92" in html

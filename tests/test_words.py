@@ -144,3 +144,30 @@ PRODUCTION_AMOUNTS = {
 @pytest.mark.parametrize("amount,expected", sorted(PRODUCTION_AMOUNTS.items()))
 def test_every_production_amount_is_pinned(amount, expected):
     assert g.amount_in_words_bg(amount) == expected
+
+
+@pytest.mark.parametrize("n,expected", [
+    # A bare scale word in final position is a single component and takes 'и'.
+    (1001000, "един милион и хиляда"),
+    (2001000, "два милиона и хиляда"),
+    (1000001000, "един милиард и хиляда"),
+    (1001000000, "един милиард и един милион"),
+    (1020000, "един милион и двадесет хиляди"),
+    # ...but a compound final group already carries its own 'и'.
+    (1078000, "един милион седемдесет и осем хиляди"),
+    (1120000, "един милион сто и двадесет хиляди"),
+])
+def test_conjunction_before_a_bare_scale_word(n, expected):
+    assert g._int_to_words_bg(n, "n") == expected
+
+
+def test_negative_amounts_render_with_minus_instead_of_crashing():
+    assert g.amount_in_words_bg("-100.50") == "минус сто Евро и 50 ст"
+    assert g.amount_in_words_bg("-1.00", _cur("GBP")) == "минус един паунд и 00 пенса"
+
+
+@pytest.mark.parametrize("code", [" EUR ", "eur", "  gbp"])
+def test_currency_code_is_normalised(code):
+    c = g.resolve_currency({"invoice": {"currency": {"code": code}}}, g.load_rules())
+    assert c["code"] == code.strip().upper()
+    assert c["symbol"] in ("€", "£")

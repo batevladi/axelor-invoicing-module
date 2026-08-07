@@ -51,12 +51,13 @@ Customer VAT prefix determines formatting automatically via `invoice_rules.json`
   arrives as `{code, name, id}` with no `symbol`, so symbols come from `invoice_rules.json`
 - Foreign-currency invoices carry a `Равностойност / Equivalent in EUR` row plus a
   derived exchange rate; base and VAT equivalents appear only when VAT != 0 (ЗДДС чл.114)
-- The equivalent block renders nothing when the `company*Total` fields are unset — a
-  missing чл.114 row is acceptable, a false `€0.00` one is not
+- Every equivalent row is gated on its own amount, not on the block as a whole — Axelor
+  can leave the `company*Total` fields partially patched. A missing чл.114 row is
+  acceptable, a false `€0.00` one is not
 - Adding a currency is a JSON edit; an unlisted currency degrades to its ISO code
 
 ### Tests
-- `invoice-generator/tests/` — pytest, 108 tests. Run with
+- `invoice-generator/tests/` — pytest, 124 tests. Run with
   `cd invoice-generator && python3 -m pytest tests -q`
 - `conftest.py` puts the module on `sys.path` so tests run from any directory
 - `TEST_INVOICES` fixtures `uk`/`eu`/`gb`/`bg` deliberately carry **no** `currency` key —
@@ -183,6 +184,8 @@ Configured in `.env.*` files:
 - **Bulgarian gender agreement:** only 1 and 2 inflect — masculine милион, feminine
   хиляда, and the final group takes the currency's gender ("два паунда" but "две Евро",
   "двадесет и една хиляди")
+- **Negative totals:** `_int_to_words_bg` rejects them; `amount_in_words_bg` renders the
+  magnitude with a "минус" prefix so a credit note cannot abort PDF generation
 - **The `и` conjunction:** one `и` before the last atom of each group, plus one before a
   single-word final group. The old code only handled a final units digit, so "сто
   осемдесет" should have been "сто и осемдесет". Note `хиляда седемдесет и осем` was
