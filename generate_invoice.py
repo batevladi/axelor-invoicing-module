@@ -359,6 +359,54 @@ def _join_atoms(atoms):
     return " ".join(atoms[:-1]) + " и " + atoms[-1]
 
 
+# (divisor, gender of the count, singular scale word, plural scale word)
+_SCALES = [
+    (10 ** 9, "m", "милиард", "милиарда"),
+    (10 ** 6, "m", "милион", "милиона"),
+    (10 ** 3, "f", "хиляда", "хиляди"),
+]
+
+
+def _is_singular(n):
+    """Bulgarian: a count ending in 1 but not 11 takes the singular noun."""
+    return n % 10 == 1 and n % 100 != 11
+
+
+def _int_to_words_bg(n, gender):
+    """Bulgarian words for a non-negative integer below 10**12."""
+    if n < 0:
+        raise ValueError(f"cannot render a negative amount in words: {n}")
+    if n >= 10 ** 12:
+        raise ValueError(f"amount too large to render in words: {n}")
+    if n == 0:
+        return "нула"
+
+    parts = []
+    remaining = n
+    for divisor, scale_gender, one, many in _SCALES:
+        count, remaining = divmod(remaining, divisor)
+        if not count:
+            continue
+        if divisor == 10 ** 3 and count == 1:
+            parts.append(one)  # "хиляда", never "една хиляда"
+        elif count == 1:
+            parts.append(f"{_UNITS[scale_gender][1]} {one}")  # "един милион"
+        else:
+            # милион/милиард follow the same singular rule as the currency noun
+            # ("двадесет и един милион"); хиляда keeps the plural
+            # ("двадесет и една хиляди").
+            noun = one if (divisor != 10 ** 3 and _is_singular(count)) else many
+            parts.append(f"{_join_atoms(_atoms(count, scale_gender))} {noun}")
+
+    if remaining:
+        final = _atoms(remaining, gender)
+        # A single-word final group takes 'и'; a compound one already has its own.
+        prefix = "и " if parts and len(final) == 1 else ""
+        parts.append(prefix + _join_atoms(final))
+
+    return " ".join(parts)
+
+
 def amount_in_words_bg(amount):
     """Convert amount to Bulgarian words (simplified)."""
     units = ["", "едно", "две", "три", "четири", "пет", "шест", "седем", "осем", "девет"]
