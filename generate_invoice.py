@@ -68,6 +68,32 @@ def detect_tax_zone(customer_vat, rules):
     return rules["tax_zones"]["NON_EU"]
 
 
+DEFAULT_CURRENCY_CODE = "EUR"
+
+
+def resolve_currency(data, rules):
+    """Resolve the invoice's currency into a render-ready dict.
+
+    Axelor's /fetch ignores the fields list for nested relations, so
+    invoice.currency arrives as {code, name, id} with no symbol. The symbol and
+    all Bulgarian nouns therefore come from invoice_rules.json; anything not
+    listed there degrades to the ISO code, which is readable and never wrong.
+    """
+    cur = (data.get("invoice") or {}).get("currency") or {}
+    code = (cur.get("code") or DEFAULT_CURRENCY_CODE).upper()
+    defined = (rules.get("currencies") or {}).get(code) or {}
+    return {
+        "code": code,
+        "symbol": cur.get("symbol") or defined.get("symbol") or code,
+        "label_en": defined.get("label_en") or code,
+        "gender": defined.get("gender") or "m",
+        "major_one": defined.get("major_one") or code,
+        "major_many": defined.get("major_many") or code,
+        "minor_one": defined.get("minor_one") or "",
+        "minor_many": defined.get("minor_many") or "",
+    }
+
+
 class AxelorClient:
     """Simple Axelor REST API client."""
 

@@ -34,6 +34,18 @@
     "_default_0": "",
     "_comment": "Keys are Axelor tax codes. The generator reads the tax from invoice lines and looks up the legal basis text here. Add new tax codes as needed."
   },
+  "currencies": {
+    "EUR": {"symbol": "€", "label_en": "Euro", "gender": "n",
+            "major_one": "Евро", "major_many": "Евро",
+            "minor_one": "ст", "minor_many": "ст"},
+    "GBP": {"symbol": "£", "label_en": "GBP", "gender": "m",
+            "major_one": "паунд", "major_many": "паунда",
+            "minor_one": "пенс", "minor_many": "пенса"},
+    "USD": {"symbol": "$", "label_en": "USD", "gender": "m",
+            "major_one": "долар", "major_many": "долара",
+            "minor_one": "цент", "minor_many": "цента"},
+    "_comment": "Keys are ISO codes. An unlisted currency falls back to its code as symbol, label and noun."
+  },
   "eu_country_prefixes": [
     "AT", "BE", "CY", "CZ", "DE", "DK", "EE", "EL", "ES", "FI",
     "FR", "HR", "HU", "IE", "IT", "LT", "LU", "LV", "MT", "NL",
