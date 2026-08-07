@@ -433,66 +433,21 @@ def _int_to_words_bg(n, gender):
     return " ".join(parts)
 
 
-def amount_in_words_bg(amount):
-    """Convert amount to Bulgarian words (simplified)."""
-    units = ["", "едно", "две", "три", "четири", "пет", "шест", "седем", "осем", "девет"]
-    teens = ["десет", "единадесет", "дванадесет", "тринадесет", "четиринадесет",
-             "петнадесет", "шестнадесет", "седемнадесет", "осемнадесет", "деветнадесет"]
-    tens = ["", "десет", "двадесет", "тридесет", "четиридесет", "петдесет",
-            "шестдесет", "седемдесет", "осемдесет", "деветдесет"]
-    hundreds = ["", "сто", "двеста", "триста", "четиристотин", "петстотин",
-                "шестстотин", "седемстотин", "осемстотин", "деветстотин"]
-
-    def _three_digits(n):
-        if n == 0:
-            return ""
-        parts = []
-        h = n // 100
-        remainder = n % 100
-        if h > 0:
-            parts.append(hundreds[h])
-        if remainder >= 20:
-            t = remainder // 10
-            u = remainder % 10
-            if u > 0:
-                parts.append(tens[t] + " и " + units[u])
-            else:
-                parts.append(tens[t])
-        elif remainder >= 10:
-            parts.append(teens[remainder - 10])
-        elif remainder > 0:
-            if parts:
-                parts.append("и " + units[remainder])
-            else:
-                parts.append(units[remainder])
-        return " ".join(parts)
+def amount_in_words_bg(amount, currency=None):
+    """Render an amount as Bulgarian words in the given currency."""
+    if currency is None:
+        currency = resolve_currency({"invoice": {}}, load_rules())
 
     amt = Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     integer_part = int(amt)
     cents = int((amt - integer_part) * 100)
 
-    if integer_part == 0:
-        words = "нула"
-    else:
-        groups = []
-        remaining = integer_part
-        thousands = remaining // 1000
-        ones = remaining % 1000
+    words = _int_to_words_bg(integer_part, currency["gender"])
+    major = currency["major_one"] if _is_singular(integer_part) else currency["major_many"]
+    minor = currency["minor_one"] if _is_singular(cents) else currency["minor_many"]
 
-        if thousands > 0:
-            if thousands == 1:
-                groups.append("хиляда")
-            elif thousands < 20:
-                groups.append(_three_digits(thousands) + " хиляди")
-            else:
-                groups.append(_three_digits(thousands) + " хиляди")
-
-        if ones > 0:
-            groups.append(_three_digits(ones))
-
-        words = " ".join(groups)
-
-    return f"{words} Евро и {cents} ст"
+    tail = f"{cents:02d}" + (f" {minor}" if minor else "")
+    return f"{words} {major} и {tail}"
 
 
 def load_stamp_b64():
