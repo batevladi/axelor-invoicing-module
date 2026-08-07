@@ -42,6 +42,26 @@ Customer VAT prefix determines formatting automatically via `invoice_rules.json`
 | **eu** | `AT/BE/DE/FR/...` | `ДДС / VAT 0%: 0` | No | СОФИЯ |
 | **non_eu** | `GB/US/...` or none | `ДДС / VAT: --` | Yes | СОФИЯ / SOFIA, България / Bulgaria |
 
+### Multi-Currency — Driven by the Axelor Invoice Currency
+- Symbol, totals labels ("Net Amount in GBP") and the Словом line all follow
+  `invoice.currency.code`; zone and currency are independent (Sea Containers is a GB
+  partner invoiced in EUR; Stallard is GB invoiced in GBP)
+- Bulgarian nouns, gender and symbols live in `invoice_rules.json` → `currencies`
+- **Axelor's `/fetch` ignores its `fields` list for nested relations** — `currency`
+  arrives as `{code, name, id}` with no `symbol`, so symbols come from `invoice_rules.json`
+- Foreign-currency invoices carry a `Равностойност / Equivalent in EUR` row plus a
+  derived exchange rate; base and VAT equivalents appear only when VAT != 0 (ЗДДС чл.114)
+- The equivalent block renders nothing when the `company*Total` fields are unset — a
+  missing чл.114 row is acceptable, a false `€0.00` one is not
+- Adding a currency is a JSON edit; an unlisted currency degrades to its ISO code
+
+### Tests
+- `invoice-generator/tests/` — pytest, 108 tests. Run with
+  `cd invoice-generator && python3 -m pytest tests -q`
+- `conftest.py` puts the module on `sys.path` so tests run from any directory
+- `TEST_INVOICES` fixtures `uk`/`eu`/`gb`/`bg` deliberately carry **no** `currency` key —
+  they are the EUR regression guard. Do not add one.
+
 ### Desktop App
 - **GTK4 + Adwaita GNOME app** for invoice generation
 - Server selector (production/local) with auto-switching of config and output folder
@@ -158,6 +178,17 @@ Configured in `.env.*` files:
 - **`description_default` in zone rules:** Was a leftover fallback that overrode product-type detection — removed in favour of dynamic detection
 - **Symlink SCRIPT_DIR:** `os.path.abspath(__file__)` doesn't resolve symlinks — use `os.path.realpath(__file__)` when script is symlinked from `/usr/local/bin/`
 - **`originDate` null on invoices:** Same null-safety issue as `partnerTaxNbr` — Axelor returns `None` not absent. Use `inv.get("originDate") or invoice_date` pattern. Falls back to invoice date.
+- **`amount_in_words_bg` crashed at >= 1,000,000:** `_three_digits(1000)` indexed
+  `hundreds[10]`. Fixed by proper милион/милиард scale groups
+- **Bulgarian gender agreement:** only 1 and 2 inflect — masculine милион, feminine
+  хиляда, and the final group takes the currency's gender ("два паунда" but "две Евро",
+  "двадесет и една хиляди")
+- **The `и` conjunction:** one `и` before the last atom of each group, plus one before a
+  single-word final group. The old code only handled a final units digit, so "сто
+  осемдесет" should have been "сто и осемдесет". Note `хиляда седемдесет и осем` was
+  already correct — do not add a second `и`
+- **Invoice 32 fetch throws `OptimisticLockException` on production:** pre-existing and
+  record-specific; reproduces on the pre-change code too. Other invoices fetch fine
 - **Date format from Axelor:** API returns `YYYY-MM-DD` but Bulgarian standard is `DD.MM.YYYY` — `format_date_bg()` converts all dates (invoice date + fiscal date) to Bulgarian format
 
 ## EU/Bulgarian Compliance Notes
