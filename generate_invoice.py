@@ -318,6 +318,47 @@ def fetch_invoice_data(client, invoice_id):
     }
 
 
+# --- Bulgarian number-to-words ---
+# Only 1 and 2 inflect for gender; 3-9 are invariant. Gender is applied per
+# scale group: милиард/милион are masculine, хиляда is feminine, and the final
+# group takes the currency's own gender.
+_UNITS = {
+    "m": ["", "един", "два", "три", "четири", "пет", "шест", "седем", "осем", "девет"],
+    "f": ["", "една", "две", "три", "четири", "пет", "шест", "седем", "осем", "девет"],
+    "n": ["", "едно", "две", "три", "четири", "пет", "шест", "седем", "осем", "девет"],
+}
+_TEENS = ["десет", "единадесет", "дванадесет", "тринадесет", "четиринадесет",
+          "петнадесет", "шестнадесет", "седемнадесет", "осемнадесет", "деветнадесет"]
+_TENS = ["", "десет", "двадесет", "тридесет", "четиридесет", "петдесет",
+         "шестдесет", "седемдесет", "осемдесет", "деветдесет"]
+_HUNDREDS = ["", "сто", "двеста", "триста", "четиристотин", "петстотин",
+             "шестстотин", "седемстотин", "осемстотин", "деветстотин"]
+
+
+def _atoms(n, gender):
+    """Atomic Bulgarian words for 0 <= n < 1000, in reading order."""
+    out = []
+    h, r = divmod(n, 100)
+    if h:
+        out.append(_HUNDREDS[h])
+    if r >= 20:
+        out.append(_TENS[r // 10])
+        if r % 10:
+            out.append(_UNITS[gender][r % 10])
+    elif r >= 10:
+        out.append(_TEENS[r - 10])
+    elif r:
+        out.append(_UNITS[gender][r])
+    return out
+
+
+def _join_atoms(atoms):
+    """Join atoms with exactly one 'и' before the last."""
+    if len(atoms) < 2:
+        return "".join(atoms)
+    return " ".join(atoms[:-1]) + " и " + atoms[-1]
+
+
 def amount_in_words_bg(amount):
     """Convert amount to Bulgarian words (simplified)."""
     units = ["", "едно", "две", "три", "четири", "пет", "шест", "седем", "осем", "девет"]
